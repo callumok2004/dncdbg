@@ -28,6 +28,7 @@
 #include <functional>
 #include <limits>
 #include <list>
+#include <memory>
 #include <mutex>
 #include <string_view>
 #include <unordered_map>
@@ -45,9 +46,9 @@ using LineColumn = std::pair<int32_t, int32_t>;
 // Hash functor for the (line, column) key used in unordered containers.
 struct LineColumnHash
 {
-    size_t operator()(const LineColumn &key) const noexcept
+    std::size_t operator()(const LineColumn &key) const noexcept
     {
-        size_t hash = BreakpointHelpers::HashCombine(0, std::hash<int32_t>{}(key.first));
+        std::size_t hash = BreakpointHelpers::HashCombine(0, std::hash<int32_t>{}(key.first));
         hash = BreakpointHelpers::HashCombine(hash, std::hash<int32_t>{}(key.second));
         return hash;
     }
@@ -100,7 +101,8 @@ struct ManagedSourceBreakpoint
     int32_t columnNum{0};
     int32_t endLine{0};
     int32_t endColumn{0};
-    uint32_t hitCount{0};
+    // Shared by all modules the breakpoint is bound in, hit conditions count hits of the breakpoint, not of a module.
+    std::shared_ptr<uint32_t> hitCount;
     HitCondition hitCondition;
     std::string condition;
     std::string logMessage;
@@ -159,17 +161,31 @@ struct ManagedSourceBreakpointMapping
 {
     SourceBreakpoint breakpoint{0, 0};
     uint32_t id{0};
-    PDB::GlobalFileIndex resolvedGlobalFileIndex{};
     int32_t sourceReference{0};
     std::vector<Checksum> checksums;
-    int32_t resolvedLineNum{0};   // if 0 - no resolved breakpoint available in GetSourceResolvedBreakpoints()
-    int32_t resolvedColumnNum{0}; // if 0 - no resolved breakpoint available in GetSourceResolvedBreakpoints()
+    // Same source file could be compiled into several modules, the breakpoint is bound in every module that has code at
+    // the line. Each binding is a ManagedSourceBreakpoint in GetSourceResolvedBreakpoints() with this mapping id.
+    struct Binding
+    {
+        PDB::GlobalFileIndex globalFileIndex;
+        int32_t lineNum{0};
+        int32_t columnNum{0};
+    };
+    std::vector<Binding> bindings;
+    // Bindings are exact (code at the requested line) or all moved to the same line of the method below,
+    // moved bindings are only used while no loaded module has code at the requested line.
+    bool resolvedExact{false};
+    std::shared_ptr<uint32_t> hitCount{std::make_shared<uint32_t>(0)};
+
+    [[nodiscard]] bool IsResolved() const
+    {
+        return !bindings.empty();
+    }
 
     void Reset()
     {
-        resolvedGlobalFileIndex = PDB::GlobalFileIndex{};
-        resolvedLineNum = 0;
-        resolvedColumnNum = 0;
+        bindings.clear();
+        resolvedExact = false;
     }
 
     ManagedSourceBreakpointMapping() = default;
@@ -209,39 +225,10 @@ SourceBreakpointMappingById &GetSourceBreakpointMapping()
     return sourceBreakpointMapping;
 }
 
-// [in] pModule - optional, provide filter by module during resolve
-// [in,out] bp - breakpoint data for resolve
-HRESULT ResolveSourceBreakpoint(ICorDebugModule *pModule, const ManagedSourceBreakpoint &bp, const Source &source,
-                                std::vector<PDB::ResolvedBreakpoint> &resolvedPoints,
-                                PDB::GlobalFileIndex &globalFileIndex)
-{
-    if (source.path.empty() || bp.lineNum <= 0 || bp.endLine <= 0)
-    {
-        return E_INVALIDARG;
-    }
-
-    HRESULT hr = S_OK;
-    CORDB_ADDRESS modAddress = 0;
-
-    if (pModule != nullptr)
-    {
-        IfFailRet(pModule->GetBaseAddress(&modAddress));
-    }
-
-    IfFailRet(
-        DebugInfo::ResolveBreakpoint(modAddress, source, bp.lineNum, bp.columnNum, &globalFileIndex, resolvedPoints));
-    if (resolvedPoints.empty())
-    {
-        return E_FAIL;
-    }
-
-    return S_OK;
-}
-
 HRESULT ActivateSourceBreakpoint(ManagedSourceBreakpoint &bp, const std::string &sourcePath,
                                  const std::vector<PDB::ResolvedBreakpoint> &resolvedPoints)
 {
-    HRESULT hr = S_OK;
+    HRESULT Status = S_OK;
     CORDB_ADDRESS modAddress = 0;
     CORDB_ADDRESS modAddressTrack = 0;
     bp.resolvedBreakpoints.reserve(resolvedPoints.size());
@@ -261,7 +248,7 @@ HRESULT ActivateSourceBreakpoint(ManagedSourceBreakpoint &bp, const std::string 
         }
 
         IfFailRet(BreakpointHelpers::SkipBreakpoint(resolvedBP.trModule, resolvedBP.methodToken));
-        if (hr == S_SKIP)
+        if (Status == S_SKIP)
         {
             continue;
         }
@@ -294,6 +281,201 @@ HRESULT ActivateSourceBreakpoint(ManagedSourceBreakpoint &bp, const std::string 
     return S_OK;
 }
 
+ManagedSourceBreakpoint *FindBound(uint32_t id, const ManagedSourceBreakpointMapping::Binding &binding)
+{
+    const auto bMap_it = GetSourceResolvedBreakpoints().find(binding.globalFileIndex);
+    if (bMap_it == GetSourceResolvedBreakpoints().end())
+    {
+        return nullptr;
+    }
+
+    const auto bList_it = bMap_it->second.find({binding.lineNum, binding.columnNum});
+    if (bList_it == bMap_it->second.end())
+    {
+        return nullptr;
+    }
+
+    for (auto &bp : bList_it->second)
+    {
+        if (bp.id == id)
+        {
+            return &bp;
+        }
+    }
+
+    return nullptr;
+}
+
+void RemoveBound(uint32_t id, const ManagedSourceBreakpointMapping::Binding &binding)
+{
+    const auto bMap_it = GetSourceResolvedBreakpoints().find(binding.globalFileIndex);
+    if (bMap_it == GetSourceResolvedBreakpoints().end())
+    {
+        return;
+    }
+
+    const auto bList_it = bMap_it->second.find({binding.lineNum, binding.columnNum});
+    if (bList_it == bMap_it->second.end())
+    {
+        return;
+    }
+
+    bList_it->second.remove_if([id](const ManagedSourceBreakpoint &bp)
+    {
+        return bp.id == id;
+    });
+
+    if (bList_it->second.empty())
+    {
+        bMap_it->second.erase(bList_it);
+    }
+
+    if (bMap_it->second.empty())
+    {
+        GetSourceResolvedBreakpoints().erase(bMap_it);
+    }
+}
+
+void UnbindAll(ManagedSourceBreakpointMapping &initialBreakpoint)
+{
+    for (const auto &binding : initialBreakpoint.bindings)
+    {
+        RemoveBound(initialBreakpoint.id, binding);
+    }
+
+    initialBreakpoint.Reset();
+}
+
+template <typename Callback>
+void ForEachBound(const ManagedSourceBreakpointMapping &initialBreakpoint, Callback &&cb)
+{
+    for (const auto &binding : initialBreakpoint.bindings)
+    {
+        if (ManagedSourceBreakpoint *pBound = FindBound(initialBreakpoint.id, binding))
+        {
+            cb(*pBound);
+        }
+    }
+}
+
+ManagedSourceBreakpoint CreateManagedBreakpoint(const ManagedSourceBreakpointMapping &initialBreakpoint)
+{
+    ManagedSourceBreakpoint bp;
+    bp.id = initialBreakpoint.id;
+    bp.lineNum = initialBreakpoint.breakpoint.line;
+    bp.columnNum = initialBreakpoint.breakpoint.column;
+    bp.endLine = initialBreakpoint.breakpoint.line;
+    bp.endColumn = initialBreakpoint.breakpoint.column;
+    bp.condition = initialBreakpoint.breakpoint.condition;
+    bp.hitCondition = initialBreakpoint.breakpoint.hitCondition;
+    bp.logMessage = initialBreakpoint.breakpoint.logMessage;
+    bp.hitCount = initialBreakpoint.hitCount;
+    return bp;
+}
+
+// Binds the breakpoint in one module, the same way the MSVS debugger does:
+// - the breakpoint is bound in every module that has code at the requested line;
+// - only if no module has code at the line, it is moved to the method below (all moved bindings use the same line);
+// - a module loaded later with code at the line replaces moved bindings.
+// Returns S_OK if a new binding was added, S_FALSE otherwise.
+HRESULT BindInModule(ManagedSourceBreakpointMapping &initialBreakpoint, const std::string &pathToSource,
+                     CORDB_ADDRESS modAddress)
+{
+    ManagedSourceBreakpoint bp = CreateManagedBreakpoint(initialBreakpoint);
+    Source source(pathToSource, initialBreakpoint.sourceReference);
+    source.checksums = initialBreakpoint.checksums;
+
+    PDB::GlobalFileIndex globalFileIndex;
+    std::vector<PDB::ResolvedBreakpoint> resolvedPoints;
+    bool exact = false;
+    if (pathToSource.empty() ||
+        bp.lineNum <= 0 ||
+        FAILED(DebugInfo::ResolveBreakpoint(modAddress, source, bp.lineNum, bp.columnNum, &globalFileIndex,
+                                            resolvedPoints, &exact)) ||
+        resolvedPoints.empty())
+    {
+        return S_FALSE;
+    }
+
+    for (const auto &binding : initialBreakpoint.bindings)
+    {
+        if (binding.globalFileIndex.modAddress == globalFileIndex.modAddress)
+        {
+            return S_FALSE;
+        }
+    }
+
+    if (initialBreakpoint.IsResolved() &&
+        !exact &&
+        (initialBreakpoint.resolvedExact || resolvedPoints.at(0).startLine != initialBreakpoint.bindings.at(0).lineNum))
+    {
+        return S_FALSE;
+    }
+
+    if (FAILED(ActivateSourceBreakpoint(bp, pathToSource, resolvedPoints)))
+    {
+        return S_FALSE;
+    }
+
+    if (exact && !initialBreakpoint.resolvedExact)
+    {
+        UnbindAll(initialBreakpoint);
+    }
+
+    initialBreakpoint.resolvedExact = exact;
+    initialBreakpoint.bindings.push_back({globalFileIndex, bp.lineNum, bp.columnNum});
+    GetSourceResolvedBreakpoints()[globalFileIndex][{bp.lineNum, bp.columnNum}].push_back(std::move(bp));
+    return S_OK;
+}
+
+HRESULT BindInAllModules(ManagedSourceBreakpointMapping &initialBreakpoint, const std::string &pathToSource)
+{
+    std::vector<CORDB_ADDRESS> modAddresses;
+    DebugInfo::GetEachPDBInfo([&](const PDBInfo &pdbInfo) -> HRESULT
+    {
+        CORDB_ADDRESS modAddress = 0;
+        if (pdbInfo.m_trModule != nullptr && SUCCEEDED(pdbInfo.m_trModule->GetBaseAddress(&modAddress)))
+        {
+            modAddresses.push_back(modAddress);
+        }
+        return S_OK;
+    });
+
+    HRESULT result = S_FALSE;
+    for (const CORDB_ADDRESS modAddress : modAddresses)
+    {
+        if (BindInModule(initialBreakpoint, pathToSource, modAddress) == S_OK)
+        {
+            result = S_OK;
+        }
+    }
+
+    return result;
+}
+
+void ToBreakpoint(const ManagedSourceBreakpointMapping &initialBreakpoint, const std::string &pathToSource,
+                  Breakpoint &breakpoint)
+{
+    if (initialBreakpoint.IsResolved())
+    {
+        const auto &binding = initialBreakpoint.bindings.at(0);
+        if (const ManagedSourceBreakpoint *pBound = FindBound(initialBreakpoint.id, binding))
+        {
+            std::string resolvedPath;
+            std::string algorithm;
+            std::string checksum;
+            DebugInfo::GetSourceFile(binding.globalFileIndex, resolvedPath, algorithm, checksum);
+            int32_t sourceReference = 0;
+            SourceReference::GetSourceReference(binding.globalFileIndex, sourceReference, resolvedPath);
+            pBound->ToBreakpoint(breakpoint, resolvedPath, sourceReference, &algorithm, &checksum);
+            return;
+        }
+    }
+
+    const ManagedSourceBreakpoint bp = CreateManagedBreakpoint(initialBreakpoint);
+    bp.ToBreakpoint(breakpoint, pathToSource, initialBreakpoint.sourceReference);
+}
+
 // Special tokens supported in the expression parts of a logpoint message (see ExpandLogMessageTokens()).
 constexpr std::string_view filePosToken = "$FILEPOS";
 constexpr std::string_view functionToken = "$FUNCTION";
@@ -320,7 +502,7 @@ enum class SpecialToken : uint8_t
     Callstack,
     Tick,
     HitCount,
-    Size
+    Count
 };
 
 constexpr uint32_t ToTokenMask(SpecialToken token) noexcept
@@ -330,18 +512,16 @@ constexpr uint32_t ToTokenMask(SpecialToken token) noexcept
 
 // All special tokens are listed here, in the SpecialToken order, so that the expression parts of
 // a logpoint message can be checked for them.
-constexpr std::array specialTokens{filePosToken,    functionToken, addressToken,   tidToken,  pidToken,
-                                   threadNameToken, callerToken,   callstackToken, tickToken, hitCountToken};
-
-static_assert(specialTokens.size() == static_cast<size_t>(SpecialToken::Size),
-              "The special token table must cover all SpecialToken values.");
+constexpr std::array<std::string_view, static_cast<std::size_t>(SpecialToken::Count)> specialTokens{
+    filePosToken,    functionToken, addressToken,   tidToken,  pidToken,
+    threadNameToken, callerToken,   callstackToken, tickToken, hitCountToken};
 
 // Returns the bit mask of the special tokens that occur in the expression parts (the text between
 // curly braces) of the parsed logpoint message. All tokens are searched in a single pass, and the
 // mask is stored in the breakpoint, so the message is scanned only once, when it is parsed.
 uint32_t GetSpecialTokensMask(const std::vector<std::pair<std::string, bool>> &logMessageParts)
 {
-    constexpr uint32_t allTokensMask = ToTokenMask(SpecialToken::Size) - 1U;
+    constexpr uint32_t allTokensMask = ToTokenMask(SpecialToken::Count) - 1U;
 
     uint32_t mask = 0;
     for (const auto &[text, isExpression] : logMessageParts)
@@ -354,10 +534,10 @@ uint32_t GetSpecialTokensMask(const std::vector<std::pair<std::string, bool>> &l
         // Every special token starts with '$', so the text is scanned only at the '$' positions
         // instead of once per token.
         const std::string_view view = text;
-        for (size_t pos = view.find('$'); pos != std::string_view::npos && mask != allTokensMask;
+        for (std::size_t pos = view.find('$'); pos != std::string_view::npos && mask != allTokensMask;
              pos = view.find('$', pos + 1))
         {
-            for (size_t index = 0; index < specialTokens.size(); ++index)
+            for (std::size_t index = 0; index < specialTokens.size(); ++index)
             {
                 const uint32_t tokenMask = 1U << static_cast<uint32_t>(index);
                 if ((mask & tokenMask) != 0U)
@@ -387,14 +567,15 @@ constexpr std::string_view conditionEvaluationErrorMessage =
 
 // Maximum length of a decimal line or column number (the optional sign and the digits of int32_t),
 // see AppendInteger().
-constexpr size_t sourceLocationNumberMaxChars = static_cast<size_t>(std::numeric_limits<int32_t>::digits10) + 2;
+constexpr std::size_t sourceLocationNumberMaxChars =
+    static_cast<std::size_t>(std::numeric_limits<int32_t>::digits10) + 2;
 
 // The ':' separator and the line number appended to the source file path in the $FILEPOS token.
-constexpr size_t filePosSuffixMaxChars = 1 + sourceLocationNumberMaxChars;
+constexpr std::size_t filePosSuffixMaxChars = 1 + sourceLocationNumberMaxChars;
 
 // Two ':' separators, the line and column numbers, and the trailing newline that are appended to the
 // condition evaluation error message.
-constexpr size_t conditionErrorLocationMaxChars = 2 + (2 * sourceLocationNumberMaxChars) + 1;
+constexpr std::size_t conditionErrorLocationMaxChars = 2 + (2 * sourceLocationNumberMaxChars) + 1;
 
 // Fixed parts of the condition evaluation error message, placed between the condition, the returned error
 // and the source location.
@@ -405,7 +586,7 @@ constexpr std::string_view conditionErrorLocationPrefix = "'. - ";
 // Embedded double quotes are doubled, as the literal syntax requires.
 std::string ToVerbatimStringLiteral(const std::string &text)
 {
-    const auto quotesCount = static_cast<size_t>(std::count(text.cbegin(), text.cend(), '"'));
+    const auto quotesCount = static_cast<std::size_t>(std::count(text.cbegin(), text.cend(), '"'));
 
     std::string result;
     result.reserve(text.size() + quotesCount + 3);
@@ -439,8 +620,8 @@ std::string ExpandSpecialTokens(const std::string &text,
     // Every special token starts with '$', so the text is scanned only at the '$' positions.
     // Copying is done by ranges: [copyFrom, pos) is copied as is, the matched token is replaced by its value.
     const std::string_view view = text;
-    size_t copyFrom = 0;
-    size_t pos = view.find('$');
+    std::size_t copyFrom = 0;
+    std::size_t pos = view.find('$');
     while (pos != std::string_view::npos)
     {
         const std::pair<std::string_view, std::string> *pMatch = nullptr;
@@ -508,7 +689,7 @@ std::string GetCallStack(ICorDebugThread *pThread)
         return "[Unknown Stack]";
     }
 
-    size_t stackSize = stackFrames.size() - 1; // newline separators
+    std::size_t stackSize = stackFrames.size() - 1; // newline separators
     for (const auto &frame : stackFrames)
     {
         stackSize += frame.name.size();
@@ -549,7 +730,7 @@ void ExpandLogMessageTokens(const ManagedSourceBreakpoint &b, ICorDebugThread *p
     // $TNAME, $CALLER and $CALLSTACK tokens are relatively expensive to obtain.
     // $TID and $PID are replaced with pseudo-variables, which the evaluator resolves to the actual IDs.
     // The vector is sized for the tokens used by the message, so no memory is wasted.
-    size_t tokenCount = 0;
+    std::size_t tokenCount = 0;
     for (uint32_t mask = tokensMask; mask != 0U; mask &= mask - 1U)
     {
         ++tokenCount;
@@ -581,7 +762,7 @@ void ExpandLogMessageTokens(const ManagedSourceBreakpoint &b, ICorDebugThread *p
     }
     if ((tokensMask & ToTokenMask(SpecialToken::HitCount)) != 0U)
     {
-        tokenValues.emplace_back(hitCountToken, IntegerToString(b.hitCount));
+        tokenValues.emplace_back(hitCountToken, IntegerToString(*b.hitCount));
     }
     if ((tokensMask & ToTokenMask(SpecialToken::Function)) != 0U)
     {
@@ -630,7 +811,7 @@ HRESULT CheckBreakpointHit(ICorDebugThread *pThread, ICorDebugBreakpoint *pBreak
         return S_FALSE; // Stopped at a break, but no breakpoints.
     }
 
-    HRESULT hr = S_OK;
+    HRESULT Status = S_OK;
     ToRelease<ICorDebugFunctionBreakpoint> trFunctionBreakpoint;
     IfFailRet(
         pBreakpoint->QueryInterface(IID_ICorDebugFunctionBreakpoint, reinterpret_cast<void **>(&trFunctionBreakpoint)));
@@ -735,7 +916,8 @@ HRESULT CheckBreakpointHit(ICorDebugThread *pThread, ICorDebugBreakpoint *pBreak
             if (!b.condition.empty())
             {
                 output.clear();
-                if (FAILED(hr = BreakpointHelpers::IsEnableByCondition(pThread, b.condition, output)) || hr == S_FALSE)
+                if (FAILED(Status = BreakpointHelpers::IsEnableByCondition(pThread, b.condition, output)) ||
+                    Status == S_FALSE)
                 {
                     continue;
                 }
@@ -771,9 +953,9 @@ HRESULT CheckBreakpointHit(ICorDebugThread *pThread, ICorDebugBreakpoint *pBreak
                 }
             }
 
-            ++b.hitCount;
+            ++*b.hitCount;
 
-            if (!BreakpointHelpers::IsEnableByHitCondition(b.hitCount, b.hitCondition))
+            if (!BreakpointHelpers::IsEnableByHitCondition(*b.hitCount, b.hitCondition))
             {
                 continue;
             }
@@ -826,59 +1008,22 @@ HRESULT ManagedCallbackLoadModule(ICorDebugModule *pModule)
 {
     const std::scoped_lock lock(GetBreakpointsMutex());
 
-    ResolvedBreakpoints &sourceResolvedBreakpoints = GetSourceResolvedBreakpoints();
-    SourceBreakpointMappingById &sourceBreakpointMapping = GetSourceBreakpointMapping();
+    HRESULT Status = S_OK;
+    CORDB_ADDRESS modAddress = 0;
+    IfFailRet(pModule->GetBaseAddress(&modAddress));
 
-    std::vector<PDB::ResolvedBreakpoint> resolvedPoints;
-
-    for (auto &[initialPathToSource, initialBreakpoints] : sourceBreakpointMapping)
+    for (auto &[initialPathToSource, initialBreakpoints] : GetSourceBreakpointMapping())
     {
         for (auto &initialBreakpoint : initialBreakpoints)
         {
-            if (initialBreakpoint.resolvedLineNum != 0)
+            if (BindInModule(initialBreakpoint, initialPathToSource, modAddress) != S_OK)
             {
                 continue;
             }
-
-            ManagedSourceBreakpoint bp;
-            bp.id = initialBreakpoint.id;
-            bp.lineNum = initialBreakpoint.breakpoint.line;
-            bp.columnNum = initialBreakpoint.breakpoint.column;
-            bp.endLine = initialBreakpoint.breakpoint.line;
-            bp.endColumn = initialBreakpoint.breakpoint.column;
-            PDB::GlobalFileIndex resolvedGlobalFileIndex;
-            resolvedPoints.clear();
-            Source source(initialPathToSource, initialBreakpoint.sourceReference);
-            source.checksums = initialBreakpoint.checksums;
-
-            if (FAILED(ResolveSourceBreakpoint(pModule, bp, source, resolvedPoints, resolvedGlobalFileIndex)) ||
-                FAILED(ActivateSourceBreakpoint(bp, initialPathToSource, resolvedPoints)))
-            {
-                continue;
-            }
-
-            bp.condition = initialBreakpoint.breakpoint.condition;
-            bp.hitCondition = initialBreakpoint.breakpoint.hitCondition;
-            bp.logMessage = initialBreakpoint.breakpoint.logMessage;
-
-            std::string resolvedPath;
-            std::string algorithm;
-            std::string checksum;
-            DebugInfo::GetSourceFile(resolvedGlobalFileIndex, resolvedPath, algorithm, checksum);
-            int32_t sourceReference = 0;
-            SourceReference::GetSourceReference(resolvedGlobalFileIndex, sourceReference, resolvedPath);
 
             Breakpoint breakpoint;
-            bp.ToBreakpoint(breakpoint, resolvedPath, sourceReference, &algorithm, &checksum);
+            ToBreakpoint(initialBreakpoint, initialPathToSource, breakpoint);
             DAP::EmitBreakpointEvent({BreakpointEventReason::Changed, std::move(breakpoint)});
-
-            initialBreakpoint.resolvedGlobalFileIndex = resolvedGlobalFileIndex;
-            initialBreakpoint.resolvedLineNum = bp.lineNum;
-            initialBreakpoint.resolvedColumnNum = bp.columnNum;
-
-            sourceResolvedBreakpoints[resolvedGlobalFileIndex]
-                                     [{initialBreakpoint.resolvedLineNum, initialBreakpoint.resolvedColumnNum}]
-                                         .push_back(std::move(bp));
         }
     }
 
@@ -889,77 +1034,47 @@ HRESULT ManagedCallbackUnloadModule(ICorDebugModule *pModule)
 {
     const std::scoped_lock lock(GetBreakpointsMutex());
 
-    HRESULT hr = S_OK;
+    HRESULT Status = S_OK;
     CORDB_ADDRESS modAddress = 0;
     IfFailRet(pModule->GetBaseAddress(&modAddress));
 
-    ResolvedBreakpoints &sourceResolvedBreakpoints = GetSourceResolvedBreakpoints();
-    SourceBreakpointMappingById &sourceBreakpointMapping = GetSourceBreakpointMapping();
-
-    std::unordered_set<uint32_t> removedIds;
-
-    for (auto fit = sourceResolvedBreakpoints.begin(); fit != sourceResolvedBreakpoints.end();)
+    for (auto &[initialPathToSource, initialBreakpoints] : GetSourceBreakpointMapping())
     {
-        ResolvedBreakpointsInFile &fileResolvedBreakpoints = fit->second;
-
-        for (auto lit = fileResolvedBreakpoints.begin(); lit != fileResolvedBreakpoints.end();)
+        for (auto &initialBreakpoint : initialBreakpoints)
         {
-            std::list<ManagedSourceBreakpoint> &lineResolvedBreakpoints = lit->second;
-
-            for (auto it = lineResolvedBreakpoints.begin(); it != lineResolvedBreakpoints.end();)
+            auto &bindings = initialBreakpoint.bindings;
+            const auto removed = std::remove_if(bindings.begin(), bindings.end(),
+                                                [&](const ManagedSourceBreakpointMapping::Binding &binding)
             {
-                ManagedSourceBreakpoint &managedSourceBreakpoint = *it;
-
-                assert(!managedSourceBreakpoint.resolvedBreakpoints.empty());
-
-                // Check only the first element, see ActivateSourceBreakpoint() code:
-                // the debugger doesn't support breakpoints with the same source name in different modules.
-                if (managedSourceBreakpoint.resolvedBreakpoints.at(0).modAddress != modAddress)
+                if (binding.globalFileIndex.modAddress != modAddress)
                 {
-                    ++it;
+                    return false;
                 }
-                else
-                {
-                    removedIds.emplace(managedSourceBreakpoint.id);
-                    it = lineResolvedBreakpoints.erase(it);
-                }
+
+                RemoveBound(initialBreakpoint.id, binding);
+                return true;
+            });
+            if (removed == bindings.end())
+            {
+                continue;
             }
 
-            if (lineResolvedBreakpoints.empty())
+            bindings.erase(removed, bindings.end());
+
+            Breakpoint breakpoint;
+            if (bindings.empty())
             {
-                lit = fileResolvedBreakpoints.erase(lit);
+                initialBreakpoint.Reset();
+                breakpoint.id = initialBreakpoint.id;
+                breakpoint.verified = false;
+                breakpoint.message = "Breakpoint reset at module unload.";
             }
             else
             {
-                ++lit;
+                ToBreakpoint(initialBreakpoint, initialPathToSource, breakpoint);
             }
-        }
 
-        if (fileResolvedBreakpoints.empty())
-        {
-            fit = sourceResolvedBreakpoints.erase(fit);
-        }
-        else
-        {
-            ++fit;
-        }
-    }
-
-    // Reset removed resolved breakpoints.
-    for (auto &sourceBreakpoints : sourceBreakpointMapping)
-    {
-        for (auto &bp : sourceBreakpoints.second)
-        {
-            if (removedIds.find(bp.id) != removedIds.cend())
-            {
-                bp.Reset();
-
-                Breakpoint breakpoint;
-                breakpoint.id = bp.id;
-                breakpoint.verified = false;
-                breakpoint.message = "Breakpoint reset at module unload.";
-                DAP::EmitBreakpointEvent({BreakpointEventReason::Changed, std::move(breakpoint)});
-            }
+            DAP::EmitBreakpointEvent({BreakpointEventReason::Changed, std::move(breakpoint)});
         }
     }
 
@@ -974,53 +1089,9 @@ HRESULT SetSourceBreakpoints(bool haveProcess, const Source &source,
 
     breakpoints.reserve(breakpoints.size() + sourceBreakpoints.size());
 
-    ResolvedBreakpoints &sourceResolvedBreakpoints = GetSourceResolvedBreakpoints();
     SourceBreakpointMappingById &sourceBreakpointMapping = GetSourceBreakpointMapping();
 
-    const auto RemoveResolvedByInitialBreakpoint =
-        [&sourceResolvedBreakpoints](ManagedSourceBreakpointMapping &initialBreakpoint)
-    {
-        // if 0 - no resolved breakpoint available in GetSourceResolvedBreakpoints()
-        if (initialBreakpoint.resolvedLineNum == 0)
-        {
-            return S_OK;
-        }
-
-        const auto bMap_it = sourceResolvedBreakpoints.find(initialBreakpoint.resolvedGlobalFileIndex);
-        if (bMap_it == sourceResolvedBreakpoints.cend())
-        {
-            return E_FAIL;
-        }
-
-        const auto bList_it =
-            bMap_it->second.find(LineColumn(initialBreakpoint.resolvedLineNum, initialBreakpoint.resolvedColumnNum));
-        if (bList_it == bMap_it->second.cend())
-        {
-            return E_FAIL;
-        }
-
-        for (auto itList = bList_it->second.begin(); itList != bList_it->second.end();)
-        {
-            if ((*itList).id == initialBreakpoint.id)
-            {
-                itList = bList_it->second.erase(itList);
-                break;
-            }
-            else
-            {
-                ++itList;
-            }
-        }
-
-        if (bList_it->second.empty())
-        {
-            bMap_it->second.erase(bList_it);
-        }
-
-        return S_OK;
-    };
-
-    HRESULT hr = S_OK;
+    HRESULT Status = S_OK;
     if (sourceBreakpoints.empty())
     {
         const auto it = sourceBreakpointMapping.find(source.path);
@@ -1030,11 +1101,11 @@ HRESULT SetSourceBreakpoints(bool haveProcess, const Source &source,
             {
                 Breakpoint breakpoint;
                 breakpoint.id = initialBreakpoint.id;
-                breakpoint.verified = initialBreakpoint.resolvedLineNum != 0;
+                breakpoint.verified = initialBreakpoint.IsResolved();
                 const BreakpointEvent event(BreakpointEventReason::Removed, std::move(breakpoint));
                 DAP::EmitBreakpointEvent(event);
 
-                IfFailRet(RemoveResolvedByInitialBreakpoint(initialBreakpoint));
+                UnbindAll(initialBreakpoint);
             }
             sourceBreakpointMapping.erase(it);
         }
@@ -1090,11 +1161,11 @@ HRESULT SetSourceBreakpoints(bool haveProcess, const Source &source,
         {
             Breakpoint breakpoint;
             breakpoint.id = initialBreakpoint.id;
-            breakpoint.verified = initialBreakpoint.resolvedLineNum != 0;
+            breakpoint.verified = initialBreakpoint.IsResolved();
             const BreakpointEvent event(BreakpointEventReason::Removed, std::move(breakpoint));
             DAP::EmitBreakpointEvent(event);
 
-            IfFailRet(RemoveResolvedByInitialBreakpoint(initialBreakpoint));
+            UnbindAll(initialBreakpoint);
             it = breakpointsInSource.erase(it);
         }
         else
@@ -1108,69 +1179,36 @@ HRESULT SetSourceBreakpoints(bool haveProcess, const Source &source,
     // Note, DAP requires that "sourceBreakpoints" and "functionBreakpoints" must have the same indexes for the same
     // breakpoints.
 
-    std::vector<PDB::ResolvedBreakpoint> resolvedPoints;
+    const auto setUnresolvedMessage = [haveProcess](Breakpoint &breakpoint)
+    {
+        breakpoint.message =
+            haveProcess ? "The breakpoint will not currently be hit. No symbols have been loaded for this document."
+                        : "The breakpoint is pending and will be resolved when debugging starts.";
+    };
 
     for (const auto &sb : sourceBreakpoints)
     {
-        const int32_t line = sb.line;
-        const int32_t column = sb.column;
         Breakpoint breakpoint;
 
-        const auto b = findRequested(LineColumn(line, column));
+        const auto b = findRequested(LineColumn(sb.line, sb.column));
         if (b == breakpointsInSourceMap.end() || b->second == nullptr)
         {
+            // New breakpoint
             ManagedSourceBreakpointMapping initialBreakpoint;
             initialBreakpoint.breakpoint = sb;
             initialBreakpoint.id = getId();
             initialBreakpoint.sourceReference = source.sourceReference;
             initialBreakpoint.checksums = source.checksums;
 
-            // New breakpoint
-            ManagedSourceBreakpoint bp;
-            bp.id = initialBreakpoint.id;
-            bp.lineNum = line;
-            bp.columnNum = column;
-            bp.endLine = line;
-            bp.endColumn = column;
-            PDB::GlobalFileIndex resolvedGlobalFileIndex;
-            resolvedPoints.clear();
-
-            if (haveProcess &&
-                SUCCEEDED(ResolveSourceBreakpoint(nullptr, bp, source, resolvedPoints, resolvedGlobalFileIndex)) &&
-                SUCCEEDED(ActivateSourceBreakpoint(bp, source.path, resolvedPoints)))
+            if (haveProcess)
             {
-                bp.condition = initialBreakpoint.breakpoint.condition;
-                bp.hitCondition = initialBreakpoint.breakpoint.hitCondition;
-                bp.logMessage = initialBreakpoint.breakpoint.logMessage;
-
-                initialBreakpoint.resolvedGlobalFileIndex = resolvedGlobalFileIndex;
-                initialBreakpoint.resolvedLineNum = bp.lineNum;
-                initialBreakpoint.resolvedColumnNum = bp.columnNum;
-
-                std::string resolvedPath;
-                std::string algorithm;
-                std::string checksum;
-                DebugInfo::GetSourceFile(resolvedGlobalFileIndex, resolvedPath, algorithm, checksum);
-                int32_t sourceReference = 0;
-                SourceReference::GetSourceReference(resolvedGlobalFileIndex, sourceReference, resolvedPath);
-
-                bp.ToBreakpoint(breakpoint, resolvedPath, sourceReference, &algorithm, &checksum);
-                sourceResolvedBreakpoints[resolvedGlobalFileIndex]
-                                         [{initialBreakpoint.resolvedLineNum, initialBreakpoint.resolvedColumnNum}]
-                                             .push_back(std::move(bp));
+                BindInAllModules(initialBreakpoint, source.path);
             }
-            else
+
+            ToBreakpoint(initialBreakpoint, source.path, breakpoint);
+            if (!initialBreakpoint.IsResolved())
             {
-                bp.ToBreakpoint(breakpoint, source.path, source.sourceReference);
-                if (!haveProcess)
-                {
-                    breakpoint.message = "The breakpoint is pending and will be resolved when debugging starts.";
-                }
-                else
-                {
-                    breakpoint.message =
-                        "The breakpoint will not currently be hit. No symbols have been loaded for this document.";
-                }
+                setUnresolvedMessage(breakpoint);
             }
 
             breakpointsInSource.push_back(std::move(initialBreakpoint));
@@ -1182,105 +1220,74 @@ HRESULT SetSourceBreakpoints(bool haveProcess, const Source &source,
             initialBreakpoint.breakpoint.hitCondition = sb.hitCondition;
             initialBreakpoint.breakpoint.logMessage = sb.logMessage;
 
-            if (initialBreakpoint.resolvedLineNum != 0)
+            if (initialBreakpoint.IsResolved())
             {
-                const auto bMap_it = sourceResolvedBreakpoints.find(initialBreakpoint.resolvedGlobalFileIndex);
-                if (bMap_it == sourceResolvedBreakpoints.cend())
+                // Existing breakpoint
+                bool changedCondition = false;
+                bool changedHitCondition = false;
+                bool changedLogMessage = false;
+                ForEachBound(initialBreakpoint, [&](ManagedSourceBreakpoint &bp)
                 {
-                    return E_FAIL;
-                }
-
-                const auto bList_it = bMap_it->second.find(
-                    LineColumn(initialBreakpoint.resolvedLineNum, initialBreakpoint.resolvedColumnNum));
-                if (bList_it == bMap_it->second.cend())
-                {
-                    return E_FAIL;
-                }
-
-                for (auto &bp : bList_it->second)
-                {
-                    if (initialBreakpoint.id != bp.id)
-                    {
-                        continue;
-                    }
-
-                    // Existing breakpoint
-                    const bool changedCondition = bp.condition != initialBreakpoint.breakpoint.condition;
-                    const bool changedHitCondition = bp.hitCondition != initialBreakpoint.breakpoint.hitCondition;
-                    const bool changedLogMessage = bp.logMessage != initialBreakpoint.breakpoint.logMessage;
+                    changedCondition = changedCondition || bp.condition != initialBreakpoint.breakpoint.condition;
+                    changedHitCondition =
+                        changedHitCondition || bp.hitCondition != initialBreakpoint.breakpoint.hitCondition;
+                    const bool bpChangedLogMessage = bp.logMessage != initialBreakpoint.breakpoint.logMessage;
+                    changedLogMessage = changedLogMessage || bpChangedLogMessage;
                     bp.condition = initialBreakpoint.breakpoint.condition;
                     bp.hitCondition = initialBreakpoint.breakpoint.hitCondition;
                     bp.logMessage = initialBreakpoint.breakpoint.logMessage;
-                    if (changedLogMessage)
+                    if (bpChangedLogMessage)
                     {
                         bp.logMessageParts.clear();
                         bp.logMessageParts.shrink_to_fit();
                         bp.specialTokensMask = 0;
                     }
+                });
 
-                    std::string resolvedPath;
-                    std::string algorithm;
-                    std::string checksum;
-                    DebugInfo::GetSourceFile(initialBreakpoint.resolvedGlobalFileIndex, resolvedPath, algorithm,
-                                             checksum);
-                    int32_t sourceReference = 0;
-                    SourceReference::GetSourceReference(initialBreakpoint.resolvedGlobalFileIndex, sourceReference,
-                                                        resolvedPath);
+                ToBreakpoint(initialBreakpoint, source.path, breakpoint);
+                if (changedCondition || changedHitCondition || changedLogMessage)
+                {
+                    std::string changed;
 
-                    bp.ToBreakpoint(breakpoint, resolvedPath, sourceReference, &algorithm, &checksum);
-                    if (changedCondition || changedHitCondition || changedLogMessage)
+                    if (changedCondition)
                     {
-                        std::string changed;
-
+                        changed = "condition";
+                    }
+                    if (changedHitCondition)
+                    {
                         if (changedCondition)
                         {
-                            changed = "condition";
+                            changed += ", ";
                         }
-                        if (changedHitCondition)
-                        {
-                            if (changedCondition)
-                            {
-                                changed += ", ";
-                            }
-                            changed += "hitCondition";
-                        }
-                        if (changedLogMessage)
-                        {
-                            if (changedCondition || changedHitCondition)
-                            {
-                                changed += ", ";
-                            }
-                            changed += "logMessage";
-                        }
-
-                        breakpoint.message = "Breakpoint ";
-                        breakpoint.message += changed;
-                        breakpoint.message += " changed.";
-                        const BreakpointEvent event(BreakpointEventReason::Changed, breakpoint);
-                        DAP::EmitBreakpointEvent(event);
-                        breakpoint.message.clear();
+                        changed += "hitCondition";
                     }
-                    break;
+                    if (changedLogMessage)
+                    {
+                        if (changedCondition || changedHitCondition)
+                        {
+                            changed += ", ";
+                        }
+                        changed += "logMessage";
+                    }
+
+                    breakpoint.message = "Breakpoint " + changed + " changed.";
+                    const BreakpointEvent event(BreakpointEventReason::Changed, breakpoint);
+                    DAP::EmitBreakpointEvent(event);
+                    breakpoint.message.clear();
                 }
             }
             else
             {
                 // Was already added, but was not yet resolved.
-                ManagedSourceBreakpoint bp;
-                bp.id = initialBreakpoint.id;
-                bp.lineNum = line;
-                bp.columnNum = column;
-                bp.endLine = line;
-                bp.endColumn = column;
-                bp.ToBreakpoint(breakpoint, source.path, source.sourceReference);
-                if (!haveProcess)
+                if (haveProcess)
                 {
-                    breakpoint.message = "The breakpoint is pending and will be resolved when debugging starts.";
+                    BindInAllModules(initialBreakpoint, source.path);
                 }
-                else
+
+                ToBreakpoint(initialBreakpoint, source.path, breakpoint);
+                if (!initialBreakpoint.IsResolved())
                 {
-                    breakpoint.message =
-                        "The breakpoint will not currently be hit. No symbols have been loaded for this document.";
+                    setUnresolvedMessage(breakpoint);
                 }
             }
         }

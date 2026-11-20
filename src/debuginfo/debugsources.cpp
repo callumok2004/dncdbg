@@ -295,7 +295,7 @@ HRESULT GetModuleConstructors(ICorDebugModule *pModule, std::unordered_set<uint3
         return S_OK;
     }));
 
-    if (sizeof(size_t) > sizeof(uint32_t) && (constrTokens.size() > std::numeric_limits<uint32_t>::max()))
+    if (sizeof(std::size_t) > sizeof(uint32_t) && (constrTokens.size() > std::numeric_limits<uint32_t>::max()))
     {
         LOGE(log << "Too big token arrays.");
         return E_FAIL;
@@ -363,8 +363,8 @@ HRESULT FillMethodRanges(ICorDebugModule *pModule, mdhandle_t pdbHandle, PDB::So
     return S_OK;
 }
 
-HRESULT ResolveBreakpoints(const PDBInfo &pdbInfo, uint32_t sourceFileIndex, int32_t sourceLine, int32_t sourceColumn,
-                           std::vector<PDB::ResolvedBreakpoint> &resolvedPoints,
+HRESULT ResolveBreakpoints(const PDBInfo &pdbInfo, uint32_t sourceFileIndex, int32_t sourceLine, bool *pExact,
+                           int32_t sourceColumn, std::vector<PDB::ResolvedBreakpoint> &resolvedPoints,
                            PDBReader::SequencePointsBuffer &seqPointsBuffer)
 {
     std::vector<mdMethodDef> methodTokens;
@@ -379,6 +379,12 @@ HRESULT ResolveBreakpoints(const PDBInfo &pdbInfo, uint32_t sourceFileIndex, int
                                         correctedStartColumn, methodTokens, closestNestedToken))
     {
         return E_FAIL;
+    }
+    // Exact - the line belongs to a method in this module (could still be adjusted to the closest sequence point inside
+    // the method), otherwise the breakpoint was moved to the method below.
+    if (pExact != nullptr)
+    {
+        *pExact = correctedStartLine == sourceLine;
     }
     if (methodTokens.size() > static_cast<size_t>(std::numeric_limits<int32_t>::max()))
     {
