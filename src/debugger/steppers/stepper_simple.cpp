@@ -26,7 +26,7 @@ std::atomic<int> &GetEnabledStepThreadId()
 
 } // unnamed namespace
 
-HRESULT SetupStep(ICorDebugThread *pThread, StepType stepType)
+HRESULT SetupStep(ICorDebugThread *pThread, StepType stepType, ICorDebugFrame *pFrame)
 {
     HRESULT hr = S_OK;
 
@@ -36,8 +36,17 @@ HRESULT SetupStep(ICorDebugThread *pThread, StepType stepType)
     // 0 means "no step pending"; the id is never 0 for a valid thread.
     const int enabledStepThreadId = threadId ? static_cast<int>(threadId) : 0;
 
+    // A frame is given when the thread's active frame is native (for example, a P/Invoke blocked in GetMessage),
+    // the step is then relative to the first managed frame with source.
     ToRelease<ICorDebugStepper> trStepper;
-    IfFailRet(pThread->CreateStepper(&trStepper));
+    if (pFrame != nullptr)
+    {
+        IfFailRet(pFrame->CreateStepper(&trStepper));
+    }
+    else
+    {
+        IfFailRet(pThread->CreateStepper(&trStepper));
+    }
 
     // NOLINTNEXTLINE(bugprone-signed-bitwise, clang-analyzer-optin.core.EnumCastOutOfRange)
     constexpr auto mask = static_cast<CorDebugIntercept>(INTERCEPT_ALL & ~(INTERCEPT_SECURITY | INTERCEPT_CLASS_INIT));
@@ -65,7 +74,7 @@ HRESULT SetupStep(ICorDebugThread *pThread, StepType stepType)
     const BOOL bStepIn = (stepType == StepType::StepIn) ? TRUE : FALSE;
 
     COR_DEBUG_STEP_RANGE range{};
-    if (SUCCEEDED(DebugInfo::GetStepRangeFromCurrentIP(pThread, range)))
+    if (SUCCEEDED(pFrame != nullptr ? DebugInfo::GetStepRangeFromFrame(pFrame, range) : DebugInfo::GetStepRangeFromCurrentIP(pThread, range)))
     {
         IfFailRet(trStepper->StepRange(bStepIn, &range, 1));
     }
