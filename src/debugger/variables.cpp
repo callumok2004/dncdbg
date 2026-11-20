@@ -149,7 +149,7 @@ HRESULT FillValueAndType(ICorDebugThread *pThread, FormatSpecifier specifier, co
     if (member.trValue == nullptr)
     {
         // A "SUCCEEDED" result: the variable was found, but there was an error obtaining the value itself.
-        // For example, with the `evalNoFuncEval` eval flag and a property.
+        // For example, with the `EVAL_NOFUNCEVAL` eval flag and a property.
         var.value = "<error>";
         return S_FALSE;
     }
@@ -655,7 +655,8 @@ HRESULT GetExceptionVariable(FrameId frameId, ICorDebugThread *pThread, Variable
     return E_FAIL;
 }
 
-HRESULT GetStackVariables(FrameId frameId, ICorDebugThread *pThread, std::vector<Variable> &variables)
+HRESULT GetStackVariables(FrameId frameId, ICorDebugThread *pThread, std::vector<Variable> &variables,
+                          FormatSpecifier format)
 {
     Variable exceptionVariable;
     if (SUCCEEDED(GetExceptionVariable(frameId, pThread, exceptionVariable)))
@@ -675,9 +676,9 @@ HRESULT GetStackVariables(FrameId frameId, ICorDebugThread *pThread, std::vector
         // If we fail to parse one variable, don't skip the remaining variables.
         if (FAILED(hr = getValue(&trValue, &fallbackTypeName)) ||
             FAILED(MetadataHelpers::GetFQDisplayTypeName(trValue, var.type)) ||
-            FAILED(PrintValue(pThread, trValue, FormatSpecifier::None, var.value)) ||
+            FAILED(PrintValue(pThread, trValue, format, var.value)) ||
             FAILED(GetMemoryReference(trValue, var.memoryReference)) ||
-            FAILED(AddVariableReference(pThread, var, frameId, trValue, ValueKind::Variable, FormatSpecifier::None, 0)))
+            FAILED(AddVariableReference(pThread, var, frameId, trValue, ValueKind::Variable, format, 0)))
         {
             if (hr == CORDBG_E_IL_VAR_NOT_AVAILABLE)
             {
@@ -685,8 +686,7 @@ HRESULT GetStackVariables(FrameId frameId, ICorDebugThread *pThread, std::vector
                 var.value = "Cannot obtain value of the local variable or argument because it is not available at this "
                             "instruction pointer, possibly because it has been optimized away.";
 
-                if (FAILED(AddVariableReference(pThread, var, frameId, trValue, ValueKind::Variable,
-                                                FormatSpecifier::None, 0)))
+                if (FAILED(AddVariableReference(pThread, var, frameId, trValue, ValueKind::Variable, format, 0)))
                 {
                     return S_OK; // Return success to continue walking.
                 }
@@ -707,8 +707,10 @@ HRESULT GetStackVariables(FrameId frameId, ICorDebugThread *pThread, std::vector
     });
 }
 
-HRESULT GetChildren(const VariableReference &ref, ICorDebugThread *pThread, std::vector<Variable> &variables)
+HRESULT GetChildren(const VariableReference &ref, ICorDebugThread *pThread, std::vector<Variable> &variables,
+                    FormatSpecifier format)
 {
+    const FormatSpecifier specifier = ref.specifier | format;
     if (ref.IsScope())
     {
         return E_INVALIDARG;
@@ -753,14 +755,14 @@ HRESULT GetChildren(const VariableReference &ref, ICorDebugThread *pThread, std:
             if (SUCCEEDED(CreatePinnedHandle(member.trValue, &trHandleValue)))
             {
                 // Note, ICorDebugHandleValue derives from ICorDebugValue, so it can be stored in VariableReference.
-                references.emplace_back(var.evaluateName, ref.frameId, trHandleValue.Detach(), ref.valueKind,
-                                        ref.specifier, member.skipToChildIndex);
+                references.emplace_back(var.evaluateName, ref.frameId, trHandleValue.Detach(), ref.valueKind, specifier,
+                                        member.skipToChildIndex);
             }
             else
             {
                 // Fallback for value types, null references, or if pinning failed - store the raw member.trValue.
                 references.emplace_back(var.evaluateName, ref.frameId, member.trValue.Detach(), ref.valueKind,
-                                        ref.specifier, member.skipToChildIndex);
+                                        specifier, member.skipToChildIndex);
             }
         }
         else
@@ -776,14 +778,14 @@ HRESULT GetChildren(const VariableReference &ref, ICorDebugThread *pThread, std:
                 }
                 var.evaluateName += var.name;
             }
-            IfFailRet(FillValueAndType(pThread, ref.specifier, member, var));
+            IfFailRet(FillValueAndType(pThread, specifier, member, var));
             if (!member.realDisplayTypeName.empty())
             {
                 var.type = std::move(member.realDisplayTypeName);
             }
             IfFailRet(GetMemoryReference(member.trValue, var.memoryReference));
-            IfFailRet(AddVariableReference(pThread, var, ref.frameId, member.trValue, ValueKind::Variable,
-                                           ref.specifier, member.skipToChildIndex));
+            IfFailRet(AddVariableReference(pThread, var, ref.frameId, member.trValue, ValueKind::Variable, specifier,
+                                           member.skipToChildIndex));
         }
 
         variables.push_back(std::move(var));
@@ -793,9 +795,9 @@ HRESULT GetChildren(const VariableReference &ref, ICorDebugThread *pThread, std:
     {
         Variable var;
         var.name = "Static members";
-        // do not expose the type for this fake variable
-        IfFailRet(MetadataHelpers::GetFQDisplayTypeName(ref.trValue, var.evaluateName));
-        IfFailRet(AddVariableReference(pThread, var, ref.frameId, ref.trValue, ValueKind::Static, ref.specifier, 0));
+        IfFailRet(MetadataHelpers::GetFQDisplayTypeName(
+            ref.trValue, var.evaluateName)); // do not expose the type for this fake variable
+        IfFailRet(AddVariableReference(pThread, var, ref.frameId, ref.trValue, ValueKind::Static, specifier, 0));
         variables.push_back(std::move(var));
     }
 
@@ -805,7 +807,8 @@ HRESULT GetChildren(const VariableReference &ref, ICorDebugThread *pThread, std:
 } // unnamed namespace
 
 // The caller must guarantee that pProcess is not null.
-HRESULT GetVariables(ICorDebugProcess *pProcess, uint32_t variablesReference, std::vector<Variable> &variables)
+HRESULT GetVariables(ICorDebugProcess *pProcess, uint32_t variablesReference, std::vector<Variable> &variables,
+                     FormatSpecifier format)
 {
     State &state = GetState();
     const std::scoped_lock lock(state.referencesMutex);
@@ -827,11 +830,11 @@ HRESULT GetVariables(ICorDebugProcess *pProcess, uint32_t variablesReference, st
 
     if (ref.IsScope())
     {
-        IfFailRet(GetStackVariables(ref.frameId, trThread, variables));
+        IfFailRet(GetStackVariables(ref.frameId, trThread, variables, format));
     }
     else
     {
-        IfFailRet(GetChildren(ref, trThread, variables));
+        IfFailRet(GetChildren(ref, trThread, variables, format));
     }
     return S_OK;
 }
@@ -893,7 +896,7 @@ HRESULT GetScopes(ICorDebugProcess *pProcess, FrameId frameId, std::vector<Scope
 }
 
 HRESULT Evaluate(ICorDebugProcess *pProcess, FrameId frameId, const std::string &expressionWithFormat,
-                 Variable &variable, std::string &output)
+                 Variable &variable, std::string &output, FormatSpecifier format)
 {
     const ThreadId threadId = frameId.GetThread();
     if (!threadId)
@@ -908,6 +911,7 @@ HRESULT Evaluate(ICorDebugProcess *pProcess, FrameId frameId, const std::string 
     FormatSpecifier specifier = FormatSpecifier::None;
     std::string expression;
     EvalFormatSpecifiers::ParseFormatSpecifier(expressionWithFormat, expression, specifier);
+    specifier = specifier | format;
 
     ToRelease<ICorDebugValue> trResultValue;
     const FrameLevel frameLevel = frameId.GetLevel();
