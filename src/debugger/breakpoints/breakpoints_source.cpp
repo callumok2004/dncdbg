@@ -224,7 +224,7 @@ SourceBreakpointMappingById &GetSourceBreakpointMapping()
 HRESULT ActivateSourceBreakpoint(ManagedSourceBreakpoint &bp, const std::string &sourcePath,
                                  const std::vector<PDB::ResolvedBreakpoint> &resolvedPoints)
 {
-    HRESULT Status = S_OK;
+    HRESULT hr = S_OK;
     CORDB_ADDRESS modAddress = 0;
     CORDB_ADDRESS modAddressTrack = 0;
     bp.resolvedBreakpoints.reserve(resolvedPoints.size());
@@ -244,7 +244,7 @@ HRESULT ActivateSourceBreakpoint(ManagedSourceBreakpoint &bp, const std::string 
         }
 
         IfFailRet(BreakpointHelpers::SkipBreakpoint(resolvedBP.trModule, resolvedBP.methodToken));
-        if (Status == S_SKIP)
+        if (hr == S_SKIP)
         {
             continue;
         }
@@ -484,7 +484,7 @@ enum class SpecialToken : uint8_t
     Callstack,
     Tick,
     HitCount,
-    Count
+    size
 };
 
 constexpr uint32_t ToTokenMask(SpecialToken token) noexcept
@@ -494,16 +494,18 @@ constexpr uint32_t ToTokenMask(SpecialToken token) noexcept
 
 // All special tokens are listed here, in the SpecialToken order, so that the expression parts of
 // a logpoint message can be checked for them.
-constexpr std::array<std::string_view, static_cast<std::size_t>(SpecialToken::Count)> specialTokens{
-    filePosToken,    functionToken, addressToken,   tidToken,  pidToken,
-    threadNameToken, callerToken,   callstackToken, tickToken, hitCountToken};
+constexpr std::array specialTokens{filePosToken,    functionToken, addressToken,   tidToken,  pidToken,
+                                   threadNameToken, callerToken,   callstackToken, tickToken, hitCountToken};
+
+static_assert(specialTokens.size() == static_cast<std::size_t>(SpecialToken::size),
+              "The special token table must cover all SpecialToken values.");
 
 // Returns the bit mask of the special tokens that occur in the expression parts (the text between
 // curly braces) of the parsed logpoint message. All tokens are searched in a single pass, and the
 // mask is stored in the breakpoint, so the message is scanned only once, when it is parsed.
 uint32_t GetSpecialTokensMask(const std::vector<std::pair<std::string, bool>> &logMessageParts)
 {
-    constexpr uint32_t allTokensMask = ToTokenMask(SpecialToken::Count) - 1U;
+    constexpr uint32_t allTokensMask = ToTokenMask(SpecialToken::size) - 1U;
 
     uint32_t mask = 0;
     for (const auto &[text, isExpression] : logMessageParts)
@@ -793,7 +795,7 @@ HRESULT CheckBreakpointHit(ICorDebugThread *pThread, ICorDebugBreakpoint *pBreak
         return S_FALSE; // Stopped at a break, but no breakpoints.
     }
 
-    HRESULT Status = S_OK;
+    HRESULT hr = S_OK;
     ToRelease<ICorDebugFunctionBreakpoint> trFunctionBreakpoint;
     IfFailRet(
         pBreakpoint->QueryInterface(IID_ICorDebugFunctionBreakpoint, reinterpret_cast<void **>(&trFunctionBreakpoint)));
@@ -898,8 +900,7 @@ HRESULT CheckBreakpointHit(ICorDebugThread *pThread, ICorDebugBreakpoint *pBreak
             if (!b.condition.empty())
             {
                 output.clear();
-                if (FAILED(Status = BreakpointHelpers::IsEnableByCondition(pThread, b.condition, output)) ||
-                    Status == S_FALSE)
+                if (FAILED(hr = BreakpointHelpers::IsEnableByCondition(pThread, b.condition, output)) || hr == S_FALSE)
                 {
                     continue;
                 }
@@ -990,7 +991,7 @@ HRESULT ManagedCallbackLoadModule(ICorDebugModule *pModule)
 {
     const std::scoped_lock lock(GetBreakpointsMutex());
 
-    HRESULT Status = S_OK;
+    HRESULT hr = S_OK;
     CORDB_ADDRESS modAddress = 0;
     IfFailRet(pModule->GetBaseAddress(&modAddress));
 
@@ -1016,7 +1017,7 @@ HRESULT ManagedCallbackUnloadModule(ICorDebugModule *pModule)
 {
     const std::scoped_lock lock(GetBreakpointsMutex());
 
-    HRESULT Status = S_OK;
+    HRESULT hr = S_OK;
     CORDB_ADDRESS modAddress = 0;
     IfFailRet(pModule->GetBaseAddress(&modAddress));
 
@@ -1073,7 +1074,7 @@ HRESULT SetSourceBreakpoints(bool haveProcess, const Source &source,
 
     SourceBreakpointMappingById &sourceBreakpointMapping = GetSourceBreakpointMapping();
 
-    HRESULT Status = S_OK;
+    HRESULT hr = S_OK;
     if (sourceBreakpoints.empty())
     {
         const auto it = sourceBreakpointMapping.find(source.path);

@@ -698,7 +698,7 @@ HRESULT GetStepRangeFromCurrentIP(ICorDebugThread *pThread, COR_DEBUG_STEP_RANGE
 
 HRESULT GetStepRangeFromFrame(ICorDebugFrame *trFrame, COR_DEBUG_STEP_RANGE &range)
 {
-    HRESULT Status = S_OK;
+    HRESULT hr = S_OK;
     mdMethodDef methodToken = mdMethodDefNil;
     IfFailRet(trFrame->GetFunctionToken(&methodToken));
 

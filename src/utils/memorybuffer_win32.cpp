@@ -40,9 +40,9 @@ HANDLE OpenShadowCopy(const WSTRING &wFilePath)
 
     WSTRING shadowPath(tempPath.data(), tempLength);
     shadowPath += W("dncdbg-");
-    shadowPath += to_utf16(std::to_string(GetCurrentProcessId()));
+    shadowPath += ToUtf16(std::to_string(GetCurrentProcessId()));
     shadowPath += W("-");
-    shadowPath += to_utf16(std::to_string(InterlockedIncrement(&counter)));
+    shadowPath += ToUtf16(std::to_string(InterlockedIncrement(&counter)));
     shadowPath += W(".pdb");
 
     if (CopyFileW(wFilePath.c_str(), shadowPath.c_str(), FALSE) == FALSE)
