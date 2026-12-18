@@ -66,8 +66,10 @@ class MemoryBuffer
 
 #ifdef _WIN32
     // File mapping handle, needed by Flush() to recreate the mapped view.
-    // The file handle itself is closed right after the mapping is created.
     void *m_mappingHandle = nullptr;
+    // Kept open for the buffer lifetime: closing a delete-on-close shadow copy discards its data,
+    // so a recreated view would read zeros.
+    void *m_fileHandle = nullptr;
 #endif
 };
 

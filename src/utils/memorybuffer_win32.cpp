@@ -111,11 +111,9 @@ bool MemoryBuffer::Open(const std::string &filePath)
 
     const HANDLE mappingHandle = CreateFileMappingW(fileHandle, nullptr, PAGE_READONLY, 0, 0, nullptr);
     const DWORD mappingError = GetLastError();
-    // The mapping keeps the file alive, so the file handle can be closed right
-    // away. This way a buffer does not hold one handle per mapped file.
-    static_cast<void>(CloseHandle(fileHandle));
     if (mappingHandle == nullptr)
     {
+        static_cast<void>(CloseHandle(fileHandle));
         LOGE(log << "Failed to create file mapping: " << filePath << ", error=" << mappingError);
         return false;
     }
@@ -125,10 +123,12 @@ bool MemoryBuffer::Open(const std::string &filePath)
     {
         const DWORD mapError = GetLastError();
         static_cast<void>(CloseHandle(mappingHandle));
+        static_cast<void>(CloseHandle(fileHandle));
         LOGE(log << "Failed to map view of file: " << filePath << ", error=" << mapError);
         return false;
     }
 
+    m_fileHandle = fileHandle;
     m_mappingHandle = mappingHandle;
     m_mappedData = mappedData;
     m_fileSize = fileSize;
@@ -166,7 +166,8 @@ void MemoryBuffer::Flush()
 MemoryBuffer::MemoryBuffer(MemoryBuffer &&other) noexcept
     : m_fileSize(std::exchange(other.m_fileSize, 0)),
       m_mappedData(std::exchange(other.m_mappedData, nullptr)),
-      m_mappingHandle(std::exchange(other.m_mappingHandle, nullptr))
+      m_mappingHandle(std::exchange(other.m_mappingHandle, nullptr)),
+      m_fileHandle(std::exchange(other.m_fileHandle, nullptr))
 {
 }
 
@@ -188,6 +189,11 @@ void MemoryBuffer::Release() noexcept
         static_cast<void>(CloseHandle(m_mappingHandle));
         m_mappingHandle = nullptr;
     }
+    if (m_fileHandle != nullptr)
+    {
+        static_cast<void>(CloseHandle(m_fileHandle));
+        m_fileHandle = nullptr;
+    }
 }
 
 MemoryBuffer &MemoryBuffer::operator=(MemoryBuffer &&other) noexcept
@@ -203,6 +209,7 @@ MemoryBuffer &MemoryBuffer::operator=(MemoryBuffer &&other) noexcept
     m_mappedData = std::exchange(other.m_mappedData, nullptr);
     m_fileSize = std::exchange(other.m_fileSize, 0);
     m_mappingHandle = std::exchange(other.m_mappingHandle, nullptr);
+    m_fileHandle = std::exchange(other.m_fileHandle, nullptr);
     return *this;
 }
 
