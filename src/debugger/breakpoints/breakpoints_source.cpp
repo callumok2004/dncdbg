@@ -182,6 +182,7 @@ struct ManagedSourceBreakpointMapping
     void Reset()
     {
         bindings.clear();
+        *hitCount = 0;
     }
 
     ManagedSourceBreakpointMapping() = default;
