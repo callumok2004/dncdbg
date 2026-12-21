@@ -44,6 +44,7 @@ size_t GetBreakpointsCount();
 //     return S_OK;
 HRESULT ManagedCallbackLoadModule(ICorDebugModule *pModule);
 HRESULT ManagedCallbackUnloadModule(ICorDebugModule *pModule);
+HRESULT ManagedCallbackUpdateModule(ICorDebugModule *pModule);
 
 // Initializes the SourceBreakpoints internal state. See Breakpoints::Initialize().
 void Initialize();

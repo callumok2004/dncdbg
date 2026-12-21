@@ -42,7 +42,7 @@ size_t GetBreakpointsCount();
 //     IfFailRet(pThread->GetID(&threadId));
 //     return S_OK;
 HRESULT ManagedCallbackLoadModule(ICorDebugModule *pModule);
-HRESULT ManagedCallbackUnloadModule(ICorDebugModule *pModule);
+HRESULT ManagedCallbackUnloadModule(ICorDebugModule *pModule, bool isUpdate = false);
 
 // Initializes the FunctionBreakpoints internal state. See Breakpoints::Initialize().
 void Initialize();

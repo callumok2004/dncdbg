@@ -253,6 +253,7 @@ HRESULT ManagedCallbackStepComplete(ICorDebugThread *pThread, CorDebugStepReason
     // to the DebugInfo helpers instead of letting them query it from the frame again.
     ToRelease<ICorDebugModule> trModule;
     IfFailRet(trFunction->GetModule(&trModule));
+    const uint32_t methodVersion = DebugInfo::GetReplacedVersion(trFunction);
     trFunction.Free();
 
     const bool checkStepFiltering = Config::GetStepFiltering() && reason == CorDebugStepReason::STEP_CALL;
@@ -345,7 +346,7 @@ HRESULT ManagedCallbackStepComplete(ICorDebugThread *pThread, CorDebugStepReason
     // Same behavior as MS vsdbg and MSVS C# debugger have - step only for code with PDB loaded (no matter JMC enabled
     // or not by user).
     uint32_t ilNextUserCodeOffset = 0;
-    hr = DebugInfo::GetNextUserCodeILOffset(trModule, methodDef, ipOffset, ilNextUserCodeOffset);
+    hr = DebugInfo::GetNextUserCodeILOffset(trModule, methodDef, ipOffset, ilNextUserCodeOffset, methodVersion);
     if (SUCCEEDED(hr))
     {
         if (reason == CorDebugStepReason::STEP_NORMAL)
@@ -365,7 +366,7 @@ HRESULT ManagedCallbackStepComplete(ICorDebugThread *pThread, CorDebugStepReason
                 CORDB_ADDRESS modAddress = 0;
                 IfFailRet(trModule->GetBaseAddress(&modAddress));
                 PDB::SequencePoint sp;
-                IfFailRet(DebugInfo::GetSequencePointByILOffset(modAddress, methodDef, ipOffset, sp));
+                IfFailRet(DebugInfo::GetSequencePointByILOffset(modAddress, methodDef, ipOffset, sp, methodVersion));
                 const PDB::SequencePoint &stepStartSP = GetStepStartSP();
                 if (sp.startLine == stepStartSP.startLine &&
                     sp.startColumn == stepStartSP.startColumn &&

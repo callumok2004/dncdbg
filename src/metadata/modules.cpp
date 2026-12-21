@@ -130,7 +130,11 @@ void LoadModuleMetadata(ICorDebugModule *pModule, Module &module)
         if (haveModule2)
         {
             // Try to disable optimization for all modules with debug info.
-            trModule2->SetJITCompilerFlags(CORDEBUG_JIT_DISABLE_OPTIMIZATION);
+            // Modules which can't be updated (optimized, collectible, etc.) reject the Edit and Continue flags.
+            if (!Config::GetHotReload() || trModule2->SetJITCompilerFlags(CORDEBUG_JIT_ENABLE_ENC) != S_OK)
+            {
+                trModule2->SetJITCompilerFlags(CORDEBUG_JIT_DISABLE_OPTIMIZATION);
+            }
 
             HRESULT hr = S_OK;
             // Note, JMC status should be set regardless of the JustMyCode setting value.

@@ -171,6 +171,15 @@ HRESULT ManagedCallbackUnloadModule(ICorDebugModule *pModule)
     return S_OK;
 }
 
+// The module got new code, so its breakpoints have to move to the latest versions of the methods.
+HRESULT ManagedCallbackUpdateModule(ICorDebugModule *pModule)
+{
+    FunctionBreakpoints::ManagedCallbackUnloadModule(pModule, true);
+    FunctionBreakpoints::ManagedCallbackLoadModule(pModule);
+    SourceBreakpoints::ManagedCallbackUpdateModule(pModule);
+    return S_OK;
+}
+
 HRESULT ManagedCallbackException(ICorDebugThread *pThread, ExceptionCallbackType eventType)
 {
     return ExceptionBreakpoints::ManagedCallbackException(pThread, eventType);

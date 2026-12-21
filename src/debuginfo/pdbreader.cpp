@@ -316,6 +316,17 @@ HRESULT OpenPDB(const std::string &pdbPath, const PDB::Identity &pdbId, bool loa
     return S_OK;
 }
 
+// The PDB of a hot reload update is made for the running module, so there is no identity to verify.
+HRESULT OpenUpdatedPDB(const std::string &pdbPath, std::vector<uint8_t> &inMemoryPdb, mdhandle_t &pdbHandle)
+{
+    if (!ReadPdbFileIntoMemory(pdbPath, inMemoryPdb))
+    {
+        return E_FAIL;
+    }
+
+    return md_create_handle(inMemoryPdb.data(), inMemoryPdb.size(), &pdbHandle) ? S_OK : E_FAIL;
+}
+
 HRESULT GetSourceFile(mdhandle_t pdbHandle, uint32_t sourceFileIndex, std::string &sourceFilePath,
                       std::string &algorithm, std::string &checksum)
 {

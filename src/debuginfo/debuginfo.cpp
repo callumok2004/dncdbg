@@ -9,6 +9,7 @@
 #include "debuginfo/debugsources.h"
 #include "debuginfo/pdbreader.h"
 #include "debuginfo/sourcereference.h"
+#include "metadata/modules.h"
 #include "protocol/dap_events.h"
 #include "utils/downloader.h"
 #include "utils/filesystem.h"
@@ -17,6 +18,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <string_view>
 #include <vector>
@@ -134,6 +136,23 @@ DebugInfoMap &GetDebugInfoMap()
 {
     static DebugInfoMap debugInfoMap;
     return debugInfoMap;
+}
+
+// Symbols of the replaced method versions: module address -> (method token, method version) -> symbols.
+using ReplacedMethods = std::unordered_map<uint64_t, std::shared_ptr<const PDBInfo>>;
+using ReplacedSymbolsMap = std::unordered_map<CORDB_ADDRESS, ReplacedMethods>;
+
+// Caller must hold GetDebugInfoMutex().
+ReplacedSymbolsMap &GetReplacedSymbols()
+{
+    static ReplacedSymbolsMap replacedSymbols;
+    return replacedSymbols;
+}
+
+uint64_t GetMethodVersionKey(mdMethodDef methodToken, uint32_t version)
+{
+    constexpr uint32_t tokenShift = 32;
+    return (static_cast<uint64_t>(methodToken) << tokenShift) | version;
 }
 
 HRESULT GetModulePdbInfo(ICorDebugModule *pModule, PDB::Identity &pdbId, std::string &pathPdb,
@@ -669,6 +688,80 @@ HRESULT GetPDBInfo(CORDB_ADDRESS modAddress, PDBInfoCallback cb)
     return (infoPair == debugInfoMap.cend()) ? E_FAIL : cb(infoPair->second);
 }
 
+HRESULT GetPDBInfo(CORDB_ADDRESS modAddress, mdMethodDef methodToken, uint32_t version, PDBInfoCallback cb)
+{
+    if (version != 0)
+    {
+        const std::scoped_lock lock(GetDebugInfoMutex());
+        const auto moduleIt = GetReplacedSymbols().find(modAddress);
+        if (moduleIt != GetReplacedSymbols().cend())
+        {
+            const auto methodIt = moduleIt->second.find(GetMethodVersionKey(methodToken, version));
+            if (methodIt != moduleIt->second.cend())
+            {
+                return cb(*methodIt->second);
+            }
+        }
+    }
+
+    return GetPDBInfo(modAddress, cb);
+}
+
+uint32_t GetReplacedVersion(ICorDebugFunction *pFunction)
+{
+    {
+        const std::scoped_lock lock(GetDebugInfoMutex());
+        if (GetReplacedSymbols().empty())
+        {
+            return 0;
+        }
+    }
+
+    ToRelease<ICorDebugFunction2> trFunction2;
+    ULONG32 currentVersion = 0;
+    ULONG32 version = 0;
+    if (FAILED(pFunction->QueryInterface(IID_ICorDebugFunction2, reinterpret_cast<void **>(&trFunction2))) ||
+        FAILED(pFunction->GetCurrentVersionNumber(&currentVersion)) ||
+        FAILED(trFunction2->GetVersionNumber(&version)))
+    {
+        return 0;
+    }
+
+    return version == currentVersion ? 0 : version;
+}
+
+void GetModulesById(const std::string &moduleId, std::vector<ToRelease<ICorDebugModule>> &modules)
+{
+    GetEachPDBInfo([&](const PDBInfo &pdbInfo) -> HRESULT
+    {
+        std::string id;
+        if (SUCCEEDED(Modules::GetModuleMvid(pdbInfo.m_trModule, id)) && id == moduleId)
+        {
+            pdbInfo.m_trModule->AddRef();
+            modules.emplace_back(pdbInfo.m_trModule.GetPtr());
+        }
+        return S_OK;
+    });
+}
+
+std::vector<std::pair<mdMethodDef, uint32_t>> GetMethodVersions(ICorDebugModule *pModule,
+                                                                const std::vector<mdMethodDef> &methodTokens)
+{
+    std::vector<std::pair<mdMethodDef, uint32_t>> versions;
+    for (const mdMethodDef methodToken : methodTokens)
+    {
+        ToRelease<ICorDebugFunction> trFunction;
+        ULONG32 version = 0;
+        // Added methods don't have a version yet.
+        if (SUCCEEDED(pModule->GetFunctionFromToken(methodToken, &trFunction)) &&
+            SUCCEEDED(trFunction->GetCurrentVersionNumber(&version)))
+        {
+            versions.emplace_back(methodToken, version);
+        }
+    }
+    return versions;
+}
+
 HRESULT GetEachPDBInfo(PDBInfoCallback cb)
 {
     HRESULT hr = S_OK;
@@ -725,7 +818,7 @@ HRESULT GetStepRangeFromFrame(ICorDebugFrame *trFrame, COR_DEBUG_STEP_RANGE &ran
     uint32_t ilStartOffset = 0;
     uint32_t ilEndOffset = 0;
 
-    IfFailRet(GetPDBInfo(modAddress, [&](const PDBInfo &pdbInfo) -> HRESULT
+    IfFailRet(GetPDBInfo(modAddress, methodToken, GetReplacedVersion(trFunc), [&](const PDBInfo &pdbInfo) -> HRESULT
     {
         return PDBReader::GetStepRangeFromILOffset(pdbInfo.m_pdbHandle, methodToken, ilOffset, ilStartOffset,
                                                    ilEndOffset);
@@ -832,6 +925,60 @@ void TryLoadModuleSymbols(ICorDebugModule *pModule, Module &module)
     }
 }
 
+HRESULT UpdateModuleSymbols(ICorDebugModule *pModule, const std::string &pdbPath,
+                            const std::vector<std::pair<mdMethodDef, uint32_t>> &replacedMethods)
+{
+    HRESULT hr = S_OK;
+    CORDB_ADDRESS modAddress = 0;
+    IfFailRet(pModule->GetBaseAddress(&modAddress));
+
+    mdhandle_t pdbHandle = nullptr;
+    std::vector<uint8_t> inMemoryPdb;
+    IfFailRet(PDBReader::OpenUpdatedPDB(pdbPath, inMemoryPdb, pdbHandle));
+
+    PDB::SourceNameMap sourceFileNameToIndicesMap;
+    PDB::SourceMethodRanges sourceMethodRanges;
+    std::unordered_map<uint32_t, uint32_t> moveNextToKickoff;
+    std::unordered_map<uint32_t, uint32_t> kickoffToMoveNext;
+    if (FAILED(hr = PDBReader::GetAllSourceFiles(pdbHandle, sourceFileNameToIndicesMap)) ||
+        FAILED(hr = DebugSources::FillMethodRanges(pModule, pdbHandle, sourceMethodRanges)))
+    {
+        md_destroy_handle(pdbHandle);
+        return hr;
+    }
+    PDBReader::GetStateMachineMethods(pdbHandle, moveNextToKickoff, kickoffToMoveNext);
+
+    pModule->AddRef();
+    PDBInfo pdbInfo{pdbHandle,
+                    MemoryBuffer(),
+                    std::move(inMemoryPdb),
+                    pModule,
+                    std::move(sourceFileNameToIndicesMap),
+                    std::move(sourceMethodRanges),
+                    std::move(moveNextToKickoff),
+                    std::move(kickoffToMoveNext)};
+    {
+        const std::scoped_lock lock(GetDebugInfoMutex());
+        DebugInfoMap &debugInfoMap = GetDebugInfoMap();
+        const auto currentIt = debugInfoMap.find(modAddress);
+        if (currentIt != debugInfoMap.end())
+        {
+            const auto replaced = std::make_shared<const PDBInfo>(std::move(currentIt->second));
+            debugInfoMap.erase(currentIt);
+
+            ReplacedMethods &moduleMethods = GetReplacedSymbols()[modAddress];
+            for (const auto &[methodToken, version] : replacedMethods)
+            {
+                moduleMethods.emplace(GetMethodVersionKey(methodToken, version), replaced);
+            }
+        }
+        debugInfoMap.emplace(modAddress, std::move(pdbInfo));
+    }
+
+    AsyncInfo::Cleanup();
+    return S_OK;
+}
+
 void UnloadModuleSymbols(ICorDebugModule *pModule)
 {
     CORDB_ADDRESS modAddress = 0;
@@ -856,17 +1003,18 @@ void UnloadModuleSymbols(ICorDebugModule *pModule)
 
     const std::scoped_lock lock(GetDebugInfoMutex());
     GetDebugInfoMap().erase(modAddress);
+    GetReplacedSymbols().erase(modAddress);
 }
 
 HRESULT GetFrameNamedLocalVariable(ICorDebugModule *pModule, mdMethodDef methodToken, uint32_t ilOffset,
-                                   uint32_t localIndex, WSTRING &localName)
+                                   uint32_t localIndex, WSTRING &localName, uint32_t version)
 {
     HRESULT hr = S_OK;
 
     CORDB_ADDRESS modAddress = 0;
     IfFailRet(pModule->GetBaseAddress(&modAddress));
 
-    IfFailRet(GetPDBInfo(modAddress, [&](const PDBInfo &pdbInfo) -> HRESULT
+    IfFailRet(GetPDBInfo(modAddress, methodToken, version, [&](const PDBInfo &pdbInfo) -> HRESULT
     {
         return PDBReader::GetLocalVariableName(pdbInfo.m_pdbHandle, methodToken, ilOffset, localIndex, localName);
     }));
@@ -875,7 +1023,7 @@ HRESULT GetFrameNamedLocalVariable(ICorDebugModule *pModule, mdMethodDef methodT
 }
 
 bool IsHoistedLocalInScope(ICorDebugModule *pModule, mdMethodDef methodToken, uint32_t ilOffset,
-                           uint32_t hoistedLocalIndex)
+                           uint32_t hoistedLocalIndex, uint32_t version)
 {
     CORDB_ADDRESS modAddress = 0;
     if (FAILED(pModule->GetBaseAddress(&modAddress)))
@@ -884,7 +1032,7 @@ bool IsHoistedLocalInScope(ICorDebugModule *pModule, mdMethodDef methodToken, ui
     }
 
     bool result = true; // Default to showing variable (fail-open)
-    GetPDBInfo(modAddress, [&](const PDBInfo &pdbInfo) -> HRESULT
+    GetPDBInfo(modAddress, methodToken, version, [&](const PDBInfo &pdbInfo) -> HRESULT
     {
         result = PDBReader::IsHoistedLocalInScope(pdbInfo.m_pdbHandle, methodToken, ilOffset, hoistedLocalIndex);
         return S_OK;
@@ -894,13 +1042,13 @@ bool IsHoistedLocalInScope(ICorDebugModule *pModule, mdMethodDef methodToken, ui
 }
 
 HRESULT GetNextUserCodeILOffset(ICorDebugModule *pModule, mdMethodDef methodToken, uint32_t ilOffset,
-                                uint32_t &ilNextOffset)
+                                uint32_t &ilNextOffset, uint32_t version)
 {
     HRESULT hr = S_OK;
     CORDB_ADDRESS modAddress = 0;
     IfFailRet(pModule->GetBaseAddress(&modAddress));
 
-    return GetPDBInfo(modAddress, [&](const PDBInfo &pdbInfo) -> HRESULT
+    return GetPDBInfo(modAddress, methodToken, version, [&](const PDBInfo &pdbInfo) -> HRESULT
     {
         return PDBReader::GetNextUserCodeILOffset(pdbInfo.m_pdbHandle, methodToken, ilOffset, ilNextOffset);
     });
@@ -929,7 +1077,7 @@ HRESULT GetNextUserCodeILOffset(ICorDebugFrame *pFrame, uint32_t &ilOffset, uint
     ToRelease<ICorDebugModule> trModule;
     IfFailRet(trFunc->GetModule(&trModule));
 
-    return GetNextUserCodeILOffset(trModule, methodToken, ilOffset, ilNextOffset);
+    return GetNextUserCodeILOffset(trModule, methodToken, ilOffset, ilNextOffset, GetReplacedVersion(trFunc));
 }
 
 HRESULT GetSourceFile(const PDB::GlobalFileIndex &globalFileIndex, std::string &sourceFilePath, std::string &algorithm,
@@ -943,9 +1091,9 @@ HRESULT GetSourceFile(const PDB::GlobalFileIndex &globalFileIndex, std::string &
 }
 
 HRESULT GetSequencePointByILOffset(CORDB_ADDRESS modAddress, mdMethodDef methodToken, uint32_t ilOffset,
-                                   PDB::SequencePoint &sequencePoint)
+                                   PDB::SequencePoint &sequencePoint, uint32_t version)
 {
-    return GetPDBInfo(modAddress, [&](const PDBInfo &pdbInfo) -> HRESULT
+    return GetPDBInfo(modAddress, methodToken, version, [&](const PDBInfo &pdbInfo) -> HRESULT
     {
         return PDBReader::GetSequencePointByILOffset(pdbInfo.m_pdbHandle, methodToken, ilOffset, sequencePoint);
     });
@@ -979,7 +1127,7 @@ HRESULT GetSequencePointByFrame(ICorDebugFrame *pFrame, PDB::SequencePoint &sequ
     CORDB_ADDRESS modAddress = 0;
     IfFailRet(trModule->GetBaseAddress(&modAddress));
 
-    IfFailRet(GetSequencePointByILOffset(modAddress, methodToken, ilOffset, sequencePoint));
+    IfFailRet(GetSequencePointByILOffset(modAddress, methodToken, ilOffset, sequencePoint, GetReplacedVersion(trFunc)));
 
     if (pGlobalFileIndex != nullptr)
     {
@@ -1030,13 +1178,13 @@ HRESULT ResolveBreakpoint(CORDB_ADDRESS modAddress, const Source &source, int32_
 }
 
 HRESULT GetLocalConstants(ICorDebugModule *pModule, mdMethodDef methodToken, uint32_t ilOffset,
-                          std::vector<PDB::LocalConstant> &constants)
+                          std::vector<PDB::LocalConstant> &constants, uint32_t version)
 {
     HRESULT hr = S_OK;
     CORDB_ADDRESS modAddress = 0;
     IfFailRet(pModule->GetBaseAddress(&modAddress));
 
-    return GetPDBInfo(modAddress, [&](const PDBInfo &pdbInfo) -> HRESULT
+    return GetPDBInfo(modAddress, methodToken, version, [&](const PDBInfo &pdbInfo) -> HRESULT
     {
         return PDBReader::GetLocalConstants(pdbInfo.m_pdbHandle, methodToken, ilOffset, constants);
     });
@@ -1215,6 +1363,7 @@ void Initialize()
     const std::scoped_lock lock(GetDebugInfoMutex());
 
     GetDebugInfoMap().clear();
+    GetReplacedSymbols().clear();
 }
 
 void Cleanup()
@@ -1225,6 +1374,7 @@ void Cleanup()
     const std::scoped_lock lock(GetDebugInfoMutex());
 
     GetDebugInfoMap().clear();
+    GetReplacedSymbols().clear();
 }
 
 } // namespace DNCDbg::DebugInfo

@@ -73,6 +73,8 @@ void SetStopAtEntry(bool state) noexcept;
 // Suppress JIT optimizations debugger option, provided by the DAP protocol ("launch" request).
 bool GetSuppressJITOptimizations() noexcept;
 void SetSuppressJITOptimizations(bool state) noexcept;
+bool GetHotReload() noexcept;
+void SetHotReload(bool state) noexcept;
 
 // Expression evaluation flags, provided by the DAP protocol ("launch" request).
 inline constexpr uint32_t evalDefaults = 0x0000;

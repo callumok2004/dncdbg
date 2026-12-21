@@ -1062,6 +1062,7 @@ void InitializeDebugSession()
 {
     Breakpoints::Initialize();
     DebugInfo::Initialize();
+    HotReload::Cleanup();
     Goto::Initialize();
 
     Steppers::Cleanup();
@@ -1081,6 +1082,7 @@ void CleanupDebugSession()
 {
     Breakpoints::Cleanup();
     DebugInfo::Cleanup();
+    HotReload::Cleanup();
     Goto::Cleanup();
 
     Steppers::Cleanup();
@@ -1354,6 +1356,21 @@ HRESULT SetExceptionBreakpoints(const std::vector<ExceptionBreakpoint> &exceptio
                                 std::vector<Breakpoint> &breakpoints)
 {
     return Breakpoints::SetExceptionBreakpoints(exceptionBreakpoints, breakpoints);
+}
+
+HRESULT ApplyUpdates(std::vector<HotReload::ModuleUpdate> &&updates, std::string &output)
+{
+    const std::shared_lock readLock(GetDebugProcessMutex());
+    HRESULT hr = S_OK;
+    IfFailRet(CheckDebugProcess());
+
+    if (EvalWaiter::IsEvalRunning())
+    {
+        LOGE(log << "Can't apply updates during running evaluation.");
+        return E_UNEXPECTED;
+    }
+
+    return HotReload::ApplyUpdates(GetTrProcess(), std::move(updates), output);
 }
 
 HRESULT SetSourceBreakpoints(const Source &source, const std::vector<SourceBreakpoint> &sourceBreakpoints,

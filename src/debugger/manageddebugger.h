@@ -12,6 +12,7 @@
 #include <specstrings_undef.h>
 #endif
 
+#include "debugger/hotreload.h"
 #include "types/protocol.h"
 #include "types/types.h"
 #include <cstddef>
@@ -57,6 +58,7 @@ bool HaveProcess();
 bool IsProcessRunning();
 HRESULT Pause(ThreadId lastStoppedThread);
 HRESULT GetThreads(std::vector<Thread> &threads);
+HRESULT ApplyUpdates(std::vector<HotReload::ModuleUpdate> &&updates, std::string &output);
 HRESULT SetSourceBreakpoints(const Source &source, const std::vector<SourceBreakpoint> &sourceBreakpoints,
                              std::vector<Breakpoint> &breakpoints);
 HRESULT SetFunctionBreakpoints(const std::vector<FunctionBreakpoint> &functionBreakpoints,

@@ -271,6 +271,12 @@ bool &GetStopAtEntryState() noexcept
     return stopAtEntryState;
 }
 
+bool &GetHotReloadState() noexcept
+{
+    static bool hotReloadState{false};
+    return hotReloadState;
+}
+
 bool &GetSuppressJITOptimizationsState() noexcept
 {
     static bool suppressJITOptimizationsState{false};
@@ -468,6 +474,16 @@ bool GetStopAtEntry() noexcept
 void SetStopAtEntry(bool state) noexcept
 {
     GetStopAtEntryState() = state;
+}
+
+bool GetHotReload() noexcept
+{
+    return GetHotReloadState();
+}
+
+void SetHotReload(bool state) noexcept
+{
+    GetHotReloadState() = state;
 }
 
 bool GetSuppressJITOptimizations() noexcept

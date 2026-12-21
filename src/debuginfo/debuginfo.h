@@ -21,6 +21,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace DNCDbg::DebugInfo
@@ -35,6 +36,17 @@ using PDBInfoCallback = FunctionRef<HRESULT(const PDBInfo &)>;
 HRESULT GetPDBInfo(CORDB_ADDRESS modAddress, PDBInfoCallback cb);
 HRESULT GetEachPDBInfo(PDBInfoCallback cb);
 
+// Hot reload replaces the symbols of a module, while frames can still execute the previous versions of its methods.
+// Functions below with the `version` argument read the symbols of that method version, 0 means the latest one.
+uint32_t GetReplacedVersion(ICorDebugFunction *pFunction);
+HRESULT GetPDBInfo(CORDB_ADDRESS modAddress, mdMethodDef methodToken, uint32_t version, PDBInfoCallback cb);
+
+void GetModulesById(const std::string &moduleId, std::vector<ToRelease<ICorDebugModule>> &modules);
+std::vector<std::pair<mdMethodDef, uint32_t>> GetMethodVersions(ICorDebugModule *pModule,
+                                                                const std::vector<mdMethodDef> &methodTokens);
+HRESULT UpdateModuleSymbols(ICorDebugModule *pModule, const std::string &pdbPath,
+                            const std::vector<std::pair<mdMethodDef, uint32_t>> &replacedMethods);
+
 HRESULT GetStepRangeFromCurrentIP(ICorDebugThread *pThread, COR_DEBUG_STEP_RANGE &range);
 HRESULT GetStepRangeFromFrame(ICorDebugFrame *pFrame, COR_DEBUG_STEP_RANGE &range);
 
@@ -42,20 +54,20 @@ void TryLoadModuleSymbols(ICorDebugModule *pModule, Module &module);
 void UnloadModuleSymbols(ICorDebugModule *pModule);
 
 HRESULT GetFrameNamedLocalVariable(ICorDebugModule *pModule, mdMethodDef methodToken, uint32_t ilOffset,
-                                   uint32_t localIndex, WSTRING &localName);
+                                   uint32_t localIndex, WSTRING &localName, uint32_t version = 0);
 
 bool IsHoistedLocalInScope(ICorDebugModule *pModule, mdMethodDef methodToken, uint32_t ilOffset,
-                           uint32_t hoistedLocalIndex);
+                           uint32_t hoistedLocalIndex, uint32_t version = 0);
 
 HRESULT GetLocalConstants(ICorDebugModule *pModule, mdMethodDef methodToken, uint32_t ilOffset,
-                          std::vector<PDB::LocalConstant> &constants);
+                          std::vector<PDB::LocalConstant> &constants, uint32_t version = 0);
 
 HRESULT GetNextUserCodeILOffset(ICorDebugModule *pModule, mdMethodDef methodToken, uint32_t ilOffset,
-                                uint32_t &ilNextOffset);
+                                uint32_t &ilNextOffset, uint32_t version = 0);
 HRESULT GetNextUserCodeILOffset(ICorDebugFrame *pFrame, uint32_t &ilOffset, uint32_t &ilNextOffset);
 
 HRESULT GetSequencePointByILOffset(CORDB_ADDRESS modAddress, mdMethodDef methodToken, uint32_t ilOffset,
-                                   PDB::SequencePoint &sequencePoint);
+                                   PDB::SequencePoint &sequencePoint, uint32_t version = 0);
 HRESULT GetSequencePointByFrame(ICorDebugFrame *pFrame, PDB::SequencePoint &sequencePoint,
                                 PDB::GlobalFileIndex *pGlobalFileIndex = nullptr);
 

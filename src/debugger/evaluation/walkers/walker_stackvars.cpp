@@ -117,6 +117,7 @@ HRESULT WalkStackVars(ICorDebugThread *pThread, FrameLevel frameLevel, const Wal
 
     mdMethodDef methodDef = mdMethodDefNil;
     IfFailRet(trFunction->GetToken(&methodDef));
+    const uint32_t methodVersion = DebugInfo::GetReplacedVersion(trFunction);
 
     ToRelease<ICorDebugILFrame> trILFrame;
     IfFailRet(trFrame->QueryInterface(IID_ICorDebugILFrame, reinterpret_cast<void **>(&trILFrame)));
@@ -342,7 +343,8 @@ HRESULT WalkStackVars(ICorDebugThread *pThread, FrameLevel frameLevel, const Wal
 
     for (uint32_t i = 0; i < cLocals; i++)
     {
-        if (FAILED(DebugInfo::GetFrameNamedLocalVariable(trModule, methodDef, currentIlOffset, i, variableName)))
+        if (FAILED(DebugInfo::GetFrameNamedLocalVariable(trModule, methodDef, currentIlOffset, i, variableName,
+                                                         methodVersion)))
         {
             continue;
         }
@@ -379,7 +381,7 @@ HRESULT WalkStackVars(ICorDebugThread *pThread, FrameLevel frameLevel, const Wal
                 continue;
             }
             IfFailRet(WalkGeneratedClassFields(trMDImport, trDisplayClassValue, currentIlOffset, usedNames, methodDef,
-                                               trModule, cb));
+                                               trModule, cb, methodVersion));
             if (hr == S_CAN_EXIT)
             {
                 return S_OK;
@@ -405,7 +407,8 @@ HRESULT WalkStackVars(ICorDebugThread *pThread, FrameLevel frameLevel, const Wal
     // Enumerate local constants (literals) from PDB
     {
         std::vector<PDB::LocalConstant> localConstants;
-        if (SUCCEEDED(DebugInfo::GetLocalConstants(trModule, methodDef, currentIlOffset, localConstants)))
+        if (SUCCEEDED(
+                DebugInfo::GetLocalConstants(trModule, methodDef, currentIlOffset, localConstants, methodVersion)))
         {
             for (const auto &constant : localConstants)
             {
@@ -453,8 +456,8 @@ HRESULT WalkStackVars(ICorDebugThread *pThread, FrameLevel frameLevel, const Wal
 
     if (generatedCodeKind != MetadataHelpers::GeneratedCodeKind::Normal && trCurrentThis != nullptr)
     {
-        IfFailRet(
-            WalkGeneratedClassFields(trMDImport, trCurrentThis, currentIlOffset, usedNames, methodDef, trModule, cb));
+        IfFailRet(WalkGeneratedClassFields(trMDImport, trCurrentThis, currentIlOffset, usedNames, methodDef, trModule,
+                                           cb, methodVersion));
         if (hr == S_CAN_EXIT)
         {
             return S_OK;

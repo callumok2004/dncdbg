@@ -588,7 +588,7 @@ HRESULT ManagedCallbackLoadModule(ICorDebugModule *pModule)
     return S_OK;
 }
 
-HRESULT ManagedCallbackUnloadModule(ICorDebugModule *pModule)
+HRESULT ManagedCallbackUnloadModule(ICorDebugModule *pModule, bool isUpdate)
 {
     const std::scoped_lock lock(GetBreakpointsMutex());
 
@@ -618,7 +618,7 @@ HRESULT ManagedCallbackUnloadModule(ICorDebugModule *pModule)
         });
         fb.resolvedBreakpoints.erase(removeIt, fb.resolvedBreakpoints.end());
 
-        if (!fb.IsVerified())
+        if (!isUpdate && !fb.IsVerified())
         {
             fb.hitCount = 0;
 

@@ -15,6 +15,7 @@
 #include "debugger/evaluation/evalhelpers/typeproxy.h"
 #include "debugger/evaluation/walkers/walkers.h"
 #include "debugger/frames.h"
+#include "debugger/hotreload.h"
 #include "debugger/managedcallback.h"
 #include "debugger/threads.h"
 #include "debuginfo/debuginfo.h"
@@ -325,6 +326,7 @@ HRESULT STDMETHODCALLTYPE ManagedCallback::LoadModule(ICorDebugAppDomain *pAppDo
     DebugInfo::TryLoadModuleSymbols(pModule, module);
     // Note, LoadModuleMetadata() must be called after debug info (symbols) load.
     Modules::LoadModuleMetadata(pModule, module);
+    HotReload::ManagedCallbackLoadModule(pModule, module.id);
     DAP::EmitModuleEvent(ModuleEvent(ModuleEventReason::New, module));
 
     if (module.symbolStatus == SymbolStatus::Loaded)

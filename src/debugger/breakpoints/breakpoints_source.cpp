@@ -1065,6 +1065,47 @@ HRESULT ManagedCallbackUnloadModule(ICorDebugModule *pModule)
     return S_OK;
 }
 
+HRESULT ManagedCallbackUpdateModule(ICorDebugModule *pModule)
+{
+    const std::scoped_lock lock(GetBreakpointsMutex());
+
+    HRESULT hr = S_OK;
+    CORDB_ADDRESS modAddress = 0;
+    IfFailRet(pModule->GetBaseAddress(&modAddress));
+
+    for (auto &[initialPathToSource, initialBreakpoints] : GetSourceBreakpointMapping())
+    {
+        for (auto &initialBreakpoint : initialBreakpoints)
+        {
+            auto &bindings = initialBreakpoint.bindings;
+            const auto removed = std::remove_if(bindings.begin(), bindings.end(),
+                                                [&](const ManagedSourceBreakpointMapping::Binding &binding)
+            {
+                if (binding.globalFileIndex.modAddress != modAddress)
+                {
+                    return false;
+                }
+
+                RemoveBound(initialBreakpoint.id, binding);
+                return true;
+            });
+            const bool wasBound = removed != bindings.end();
+            bindings.erase(removed, bindings.end());
+
+            if (BindInModule(initialBreakpoint, initialPathToSource, modAddress) != S_OK && !wasBound)
+            {
+                continue;
+            }
+
+            Breakpoint breakpoint;
+            ToBreakpoint(initialBreakpoint, initialPathToSource, breakpoint);
+            DAP::EmitBreakpointEvent({BreakpointEventReason::Changed, std::move(breakpoint)});
+        }
+    }
+
+    return S_OK;
+}
+
 HRESULT SetSourceBreakpoints(bool haveProcess, const Source &source,
                              const std::vector<SourceBreakpoint> &sourceBreakpoints,
                              std::vector<Breakpoint> &breakpoints, const FunctionRef<uint32_t()> &getId)

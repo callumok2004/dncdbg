@@ -54,6 +54,7 @@ HRESULT ManagedCallbackBreakpoint(ICorDebugThread *pThread, ICorDebugBreakpoint 
 HRESULT ManagedCallbackException(ICorDebugThread *pThread, ExceptionCallbackType eventType);
 HRESULT ManagedCallbackLoadModule(ICorDebugModule *pModule);
 HRESULT ManagedCallbackUnloadModule(ICorDebugModule *pModule);
+HRESULT ManagedCallbackUpdateModule(ICorDebugModule *pModule);
 HRESULT ManagedCallbackExitThread(ICorDebugThread *pThread);
 
 // Initializes the Breakpoints internal state. See InitializeDebugSession() in manageddebugger.cpp.

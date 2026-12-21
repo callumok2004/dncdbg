@@ -35,7 +35,7 @@ HRESULT WalkExtensionMethods(ICorDebugType *pInputType, CorElementType elemType,
 
 HRESULT WalkGeneratedClassFields(IMetaDataImport *pMDImport, ICorDebugValue *pInputValue, uint32_t currentIlOffset,
                                  std::unordered_set<WSTRING> &usedNames, mdMethodDef methodDef,
-                                 ICorDebugModule *pModule, const WalkStackVarsCallback &cb);
+                                 ICorDebugModule *pModule, const WalkStackVarsCallback &cb, uint32_t methodVersion = 0);
 
 HRESULT WalkStackVars(ICorDebugThread *pThread, FrameLevel frameLevel, const WalkStackVarsCallback &cb);
 

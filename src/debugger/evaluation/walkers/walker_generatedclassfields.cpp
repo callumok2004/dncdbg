@@ -163,7 +163,7 @@ HRESULT GetDisplayClassFieldValue(ICorDebugValue *pInputValue, ICorDebugClass *p
 // Note, could return S_CAN_EXIT for fast exit.
 HRESULT WalkGeneratedClassFields(IMetaDataImport *pMDImport, ICorDebugValue *pInputValue, uint32_t currentIlOffset,
                                  std::unordered_set<WSTRING> &usedNames, mdMethodDef methodDef,
-                                 ICorDebugModule *pModule, const WalkStackVarsCallback &cb)
+                                 ICorDebugModule *pModule, const WalkStackVarsCallback &cb, uint32_t methodVersion)
 {
     HRESULT hr = S_OK;
     // The root display class is kept on the stack. Nested display classes are kept in a vector,
@@ -257,8 +257,8 @@ HRESULT WalkGeneratedClassFields(IMetaDataImport *pMDImport, ICorDebugValue *pIn
                 int32_t index = 0;
                 if (SUCCEEDED(MetadataHelpers::TryParseSlotIndex(mdName, index)) &&
                     index >= 0 &&
-                    !DebugInfo::IsHoistedLocalInScope(pModule, methodDef, currentIlOffset,
-                                                      static_cast<uint32_t>(index)))
+                    !DebugInfo::IsHoistedLocalInScope(pModule, methodDef, currentIlOffset, static_cast<uint32_t>(index),
+                                                      methodVersion))
                 {
                     continue; // Continue walking.
                 }

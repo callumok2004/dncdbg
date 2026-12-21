@@ -166,6 +166,7 @@ void ParseAndApplyDebugSessionOptions(const json &arguments, const std::map<std:
     Config::SetStepFiltering(
         arguments.value("enableStepFiltering", true)); // MS vsdbg has "enableStepFiltering" enabled by default.
     Config::SetStopAtEntry(arguments.value("stopAtEntry", false)); // MS vsdbg has "stopAtEntry" disabled by default.
+    Config::SetHotReload(arguments.value("hotReload", false));
     Config::SetSuppressJITOptimizations(arguments.value(
         "suppressJITOptimizations", false)); // MS vsdbg has "suppressJITOptimizations" disabled by default.
 
@@ -980,6 +981,32 @@ struct CommandEntry
 // function pointers. It is sorted by name (ASCII) for binary-search lookup (see HandleCommand()).
 constexpr std::array commands
 {
+    // Not a part of the DAP spec: applies hot reload updates to the debuggee.
+    CommandEntry{"applyUpdates", [](const json &arguments, json &responseBody)
+        {
+            std::vector<HotReload::ModuleUpdate> updates;
+            for (const auto &entry : arguments.at("updates"))
+            {
+                HotReload::ModuleUpdate &update = updates.emplace_back();
+                update.moduleId = entry.at("module").get<std::string>();
+                update.metadataPath = entry.at("metadataPath").get<std::string>();
+                update.ilPath = entry.at("ilPath").get<std::string>();
+                const auto pdbPathIt = entry.find("pdbPath");
+                if (pdbPathIt != entry.cend() && pdbPathIt->is_string())
+                {
+                    update.pdbPath = pdbPathIt->get<std::string>();
+                }
+                update.updatedMethods = entry.value("updatedMethods", std::vector<mdMethodDef>());
+            }
+
+            std::string output;
+            const HRESULT hr = ManagedDebugger::ApplyUpdates(std::move(updates), output);
+            if (FAILED(hr) && !output.empty())
+            {
+                responseBody.emplace("message", std::move(output));
+            }
+            return hr;
+        }},
     CommandEntry{"attach", [](const json &arguments, json &responseBody)
         {
             if (GetProcessSetupComplete() && GetConfigurationDone())
