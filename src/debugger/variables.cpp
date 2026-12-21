@@ -11,6 +11,7 @@
 #include "debugger/evaluation/evalhelpers/value.h"
 #include "debugger/evaluation/stackmachine/stackmachine.h"
 #include "debugger/evaluation/walkers/walkers.h"
+#include "debugger/steppers/returnvalues.h"
 #include "debugger/valueprint.h"
 #include "metadata/helpers.h"
 #include "types/types.h"
@@ -664,6 +665,25 @@ HRESULT GetStackVariables(FrameId frameId, ICorDebugThread *pThread, std::vector
         variables.push_back(std::move(exceptionVariable));
     }
 
+    if (frameId.GetLevel() == FrameLevel{0})
+    {
+        ReturnValues::ForEach(frameId.GetThread(), [&](const std::string &name, const std::string &type,
+                                                       const std::string &value, ICorDebugValue *pValue)
+        {
+            Variable var;
+            var.name = name;
+            var.type = type;
+            var.value = value;
+            if (pValue != nullptr)
+            {
+                PrintValue(pThread, pValue, format, var.value);
+                GetMemoryReference(pValue, var.memoryReference);
+                AddVariableReference(pThread, var, frameId, pValue, ValueKind::Variable, format, 0);
+            }
+            variables.push_back(std::move(var));
+        });
+    }
+
     return Walkers::WalkStackVars(pThread, frameId.GetLevel(),
                                   [&](const std::string &name, const Walkers::GetValueCallback &getValue) -> HRESULT
     {
@@ -852,7 +872,7 @@ HRESULT GetScopes(ICorDebugProcess *pProcess, FrameId frameId, std::vector<Scope
     IfFailRet(pProcess->GetThread(static_cast<int>(threadId), &trThread));
 
     // A thrown exception is reported as a variable of the scope (see GetExceptionVariable()).
-    bool haveVariables = false;
+    bool haveVariables = frameId.GetLevel() == FrameLevel{0} && ReturnValues::HasValues(threadId);
     ToRelease<ICorDebugValue> trExceptionValue;
     if (SUCCEEDED(trThread->GetCurrentException(&trExceptionValue)) && trExceptionValue != nullptr)
     {

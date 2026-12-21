@@ -5,6 +5,7 @@
 
 #include "debugger/steppers/steppers.h"
 #include "config/config.h"
+#include "debugger/steppers/returnvalues.h"
 #include "debugger/steppers/stepper_async.h"
 #include "debugger/steppers/stepper_simple.h"
 #include "debuginfo/debuginfo.h"
@@ -86,6 +87,7 @@ HRESULT DisableAll(ICorDebugProcess *pProcess)
 {
     // Both steppers must be disabled even if one of them fails, because an armed async stepping breakpoint would affect
     // the debugger after the step. The simple stepper failure takes precedence, if any.
+    ReturnValues::Disarm();
     const HRESULT simpleStatus = SimpleStepper::DisableAll(pProcess);
     const HRESULT asyncStatus = AsyncStepper::DisableAll();
     return FAILED(simpleStatus) ? simpleStatus : asyncStatus;
@@ -126,6 +128,8 @@ HRESULT SetupStep(ICorDebugThread *pThread, StepType stepType)
         IfFailRet(FindFirstFrameWithSource(pThread, &trUserFrame));
     }
 
+    ReturnValues::Arm(pThread, trUserFrame.GetPtr());
+
     hr = AsyncStepper::SetupStep(pThread, stepType, trUserFrame.GetPtr());
     if (hr == S_USE_SIMPLE_STEPPER)
     {
@@ -135,9 +139,24 @@ HRESULT SetupStep(ICorDebugThread *pThread, StepType stepType)
     return hr;
 }
 
-HRESULT ManagedCallbackBreakpoint(ICorDebugAppDomain *pAppDomain, ICorDebugThread *pThread)
+HRESULT ManagedCallbackBreakpoint(ICorDebugAppDomain *pAppDomain, ICorDebugThread *pThread,
+                                  ICorDebugBreakpoint *pBreakpoint)
 {
     HRESULT hr = S_OK;
+
+    bool evaluated = false;
+    if (S_IGNORE == ReturnValues::ManagedCallbackBreakpoint(pThread, pBreakpoint, evaluated))
+    {
+        if (evaluated && SimpleStepper::IsStepPending(pThread))
+        {
+            ToRelease<ICorDebugProcess> trProcess;
+            IfFailRet(pAppDomain->GetProcess(&trProcess));
+            IfFailRet(SimpleStepper::DisableAll(trProcess));
+            IfFailRet(SimpleStepper::SetupStep(pThread, GetInitialStepType()));
+        }
+        return S_IGNORE;
+    }
+
     // Check async stepping-related breakpoints first: the user can't set up breakpoints at await block yield or resume
     // offsets manually, so async stepping-related breakpoints are not part of any user breakpoint-related data (which
     // will be checked in a separate thread, see code below).
@@ -403,6 +422,7 @@ HRESULT ManagedCallbackStepComplete(ICorDebugThread *pThread, CorDebugStepReason
 
     // Note, reset steppers right before return only.
     SimpleStepper::ManagedCallbackStepComplete();
+    ReturnValues::ManagedCallbackStepComplete(pThread);
     AsyncStepper::ManagedCallbackStepComplete();
 
     return S_OK;
@@ -414,6 +434,7 @@ void Cleanup()
     GetStepStartSP() = PDB::SequencePoint{};
     GetFilteredPrevStep() = false;
 
+    ReturnValues::Clear();
     SimpleStepper::Cleanup();
     AsyncStepper::Cleanup();
 }

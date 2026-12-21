@@ -29,6 +29,8 @@ HRESULT SetupStep(ICorDebugThread *pThread, StepType stepType, ICorDebugFrame *p
 HRESULT ManagedCallbackBreakpoint(ICorDebugAppDomain *pAppDomain, ICorDebugThread *pThread);
 HRESULT ManagedCallbackStepComplete();
 
+bool IsStepPending(ICorDebugThread *pThread);
+
 HRESULT DisableAll(ICorDebugProcess *pProcess);
 
 // Cleans up the SimpleStepper internal state. See Steppers::Cleanup().

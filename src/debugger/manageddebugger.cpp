@@ -16,6 +16,7 @@
 #include "debugger/frames.h"
 #include "debugger/goto.h"
 #include "debugger/managedcallback.h"
+#include "debugger/steppers/returnvalues.h"
 #include "debugger/steppers/steppers.h"
 #include "debugger/threads.h"
 #include "debugger/variables.h"
@@ -1279,6 +1280,7 @@ HRESULT Continue(ThreadId threadId, bool singleThread, bool &allThreadsContinued
 
     // Note, the continued event is emitted only on success, so we don't report continuation
     // when the process failed to resume.
+    ReturnValues::Clear();
     if (FAILED(hr = CallbacksQueue::Continue(GetTrProcess(), threadId, singleThread, allThreadsContinued)))
     {
         LOGE(log << "Continue failed: " << FormatHexErrorCode(hr));

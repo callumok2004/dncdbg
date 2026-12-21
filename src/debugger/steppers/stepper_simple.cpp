@@ -140,6 +140,12 @@ HRESULT ManagedCallbackStepComplete()
     return S_OK;
 }
 
+bool IsStepPending(ICorDebugThread *pThread)
+{
+    const int enabledStepThreadId = GetEnabledStepThreadId().load(std::memory_order_acquire);
+    return enabledStepThreadId != 0 && enabledStepThreadId == static_cast<int>(Threads::GetId(pThread));
+}
+
 HRESULT DisableAll(ICorDebugProcess *pProcess)
 {
     HRESULT hr = S_OK;

@@ -107,7 +107,7 @@ std::thread &GetCallbacksWorker()
 bool CallbacksWorkerBreakpoint(ICorDebugAppDomain *pAppDomain, ICorDebugThread *pThread,
                                ICorDebugBreakpoint *pBreakpoint)
 {
-    if (S_IGNORE == Steppers::ManagedCallbackBreakpoint(pAppDomain, pThread))
+    if (S_IGNORE == Steppers::ManagedCallbackBreakpoint(pAppDomain, pThread, pBreakpoint))
     {
         // Steppers-related break (for example, async stepping internal breakpoints),
         // don't emit breakpoint stop event and continue execution.

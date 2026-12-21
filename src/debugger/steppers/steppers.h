@@ -29,7 +29,8 @@ HRESULT SetupStep(ICorDebugThread *pThread, StepType stepType);
 // Good:
 //     IfFailRet(pThread->GetID(&threadId));
 //     return S_OK;
-HRESULT ManagedCallbackBreakpoint(ICorDebugAppDomain *pAppDomain, ICorDebugThread *pThread);
+HRESULT ManagedCallbackBreakpoint(ICorDebugAppDomain *pAppDomain, ICorDebugThread *pThread,
+                                  ICorDebugBreakpoint *pBreakpoint);
 HRESULT ManagedCallbackStepComplete(ICorDebugThread *pThread, CorDebugStepReason reason);
 
 HRESULT DisableAll(ICorDebugProcess *pProcess);
