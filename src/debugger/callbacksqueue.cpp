@@ -9,6 +9,7 @@
 
 #include "debugger/breakpoints/breakpoints.h"
 #include "debugger/callbacksqueue.h"
+#include "debugger/caughtexceptions.h"
 #include "debugger/evaluation/evalhelpers/evalwaiter.h"
 #include "debugger/frames.h"
 #include "debugger/steppers/steppers.h"
@@ -204,10 +205,20 @@ void CallbacksWorker()
     {
         // Note, the mutex is unlocked during wait(), while the worker waits for a notify_one() call that
         // follows an entry being added to the queue (see std::condition_variable documentation for more info).
-        callbacksCV.wait(lock, [&]
+        const auto hasWork = [&]
         {
             return finishWorker || (!callbacksQueue.empty() && !stopEventInProcess);
-        });
+        };
+
+        if (!CaughtExceptions::HasUnreported())
+        {
+            callbacksCV.wait(lock, hasWork);
+        }
+        else if (!callbacksCV.wait_for(lock, CaughtExceptions::ReportInterval, hasWork))
+        {
+            CaughtExceptions::Report();
+            continue;
+        }
 
         // Shutdown() request: there is nothing to dispatch.
         if (finishWorker)

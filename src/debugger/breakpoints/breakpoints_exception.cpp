@@ -6,6 +6,7 @@
 #include "debugger/breakpoints/breakpoints_exception.h"
 #include "config/config.h"
 #include "debugger/breakpoints/internal_helpers.h"
+#include "debugger/caughtexceptions.h"
 #include "debugger/evaluation/evalhelpers/metadata.h"
 #include "debugger/evaluation/evalhelpers/value.h"
 #include "debugger/evaluation/walkers/walkers.h"
@@ -765,6 +766,11 @@ HRESULT ManagedCallbackException(ICorDebugThread *pThread, ExceptionCallbackType
 
     const std::scoped_lock lock(GetThreadsExceptionMutex());
 
+    const bool rethrow = (eventType == ExceptionCallbackType::CatchHandlerFound ||
+                          eventType == ExceptionCallbackType::UserCatchHandlerFound) &&
+                         IsTopFrameExceptionDispatchInfoThrow(pThread);
+    CaughtExceptions::Track(pThread, tid, eventType, displayExcTypeName, rethrow);
+
     std::unordered_map<DWORD, ExceptionCallbackType> &threadsExceptionCallbackType = GetThreadsExceptionCallbackType();
     std::unordered_map<DWORD, ExceptionBreakMode> &threadsExceptionBreakMode = GetThreadsExceptionBreakMode();
 
@@ -881,6 +887,8 @@ HRESULT ManagedCallbackExitThread(ICorDebugThread *pThread)
     DWORD tid = 0;
     IfFailRet(pThread->GetID(&tid));
 
+    CaughtExceptions::ExitThread(tid);
+
     const std::scoped_lock lock(GetThreadsExceptionMutex());
     GetThreadsExceptionBreakMode().erase(tid);
     GetThreadsExceptionCallbackType().erase(tid);
@@ -890,6 +898,8 @@ HRESULT ManagedCallbackExitThread(ICorDebugThread *pThread)
 
 void Initialize()
 {
+    CaughtExceptions::Cleanup();
+
     {
         const std::scoped_lock lock(GetThreadsExceptionMutex());
 
@@ -912,6 +922,8 @@ void Cleanup()
     // Don't clear GetExceptionBreakpoints() here: it stores data provided from the protocol,
     // which must survive `restart`. Reset only the per-thread exception state, which is
     // runtime data of the stopped process.
+    CaughtExceptions::Cleanup();
+
     const std::scoped_lock lock(GetThreadsExceptionMutex());
     GetThreadsExceptionBreakMode().clear();
     GetThreadsExceptionCallbackType().clear();

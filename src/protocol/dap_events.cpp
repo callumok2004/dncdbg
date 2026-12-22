@@ -205,6 +205,28 @@ void EmitOutputEvent(const OutputEvent &event)
     EmitEvent("output", std::move(body));
 }
 
+void EmitCaughtExceptionsEvent(const std::vector<CaughtExceptionsLine> &lines)
+{
+    json array = json::array();
+
+    for (const CaughtExceptionsLine &line : lines)
+    {
+        json entry = json::object();
+        entry.emplace("source", line.source);
+        entry.emplace("line", ToClientLine(line.line));
+        entry.emplace("count", line.count);
+        if (!line.excType.empty())
+        {
+            entry.emplace("type", line.excType);
+        }
+        array.emplace_back(std::move(entry));
+    }
+
+    json body = json::object();
+    body.emplace("lines", std::move(array));
+    EmitEvent("caughtExceptions", std::move(body));
+}
+
 void EmitBreakpointEvent(const BreakpointEvent &event)
 {
     json body = json::object();

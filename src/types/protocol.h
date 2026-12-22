@@ -280,6 +280,16 @@ struct OutputEvent
     }
 };
 
+// Not a part of DAP: exceptions that came from one source line and were caught, see CaughtExceptions::Report().
+struct CaughtExceptionsLine
+{
+    Source source;
+    int32_t line{0};
+    uint32_t count{0};
+    std::string excType; // Empty if the line throws different types.
+    bool reported{true};
+};
+
 enum class ModuleEventReason : uint8_t
 {
     New,

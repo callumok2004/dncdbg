@@ -9,6 +9,7 @@
 #include "types/protocol.h"
 #include "types/types.h"
 #include <string>
+#include <vector>
 
 namespace DNCDbg::DAP
 {
@@ -22,6 +23,7 @@ void EmitThreadEvent(const ThreadEvent &event);
 void EmitModuleEvent(const ModuleEvent &event);
 void EmitLoadedSourceEvent(const LoadedSourceEvent &event);
 void EmitOutputEvent(const OutputEvent &event);
+void EmitCaughtExceptionsEvent(const std::vector<CaughtExceptionsLine> &lines);
 void EmitBreakpointEvent(const BreakpointEvent &event);
 void EmitInitializedEvent();
 void EmitCapabilitiesEvent();

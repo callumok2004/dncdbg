@@ -10,6 +10,7 @@
 #include "config/config.h"
 #include "debugger/breakpoints/breakpoints.h"
 #include "debugger/callbacksqueue.h"
+#include "debugger/caughtexceptions.h"
 #include "debugger/evaluation/evalhelpers/evalwaiter.h"
 #include "debugger/evaluation/evalhelpers/systemtypes.h"
 #include "debugger/evaluation/evalhelpers/typeproxy.h"
@@ -277,6 +278,7 @@ HRESULT STDMETHODCALLTYPE ManagedCallback::ExitProcess(ICorDebugProcess *pProces
 
     EvalWaiter::NotifyEvalComplete(nullptr, nullptr);
 
+    CaughtExceptions::Report();
     DAP::EmitExitedEvent(ExitedEvent(GetProcessExitCode(pProcess)));
     if (m_notifyProcessExitedCallback)
     {
