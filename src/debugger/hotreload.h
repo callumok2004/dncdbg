@@ -13,7 +13,7 @@
 #include <string>
 #include <vector>
 
-namespace dncdbg::HotReload
+namespace DNCDbg::HotReload
 {
 
 struct ModuleUpdate
@@ -35,6 +35,6 @@ void ManagedCallbackLoadModule(ICorDebugModule *pModule, const std::string &modu
 // Cleans up the HotReload internal state. See CleanupDebugSession() in manageddebugger.cpp.
 void Cleanup();
 
-} // namespace dncdbg::HotReload
+} // namespace DNCDbg::HotReload
 
 #endif // DEBUGGER_HOTRELOAD_H

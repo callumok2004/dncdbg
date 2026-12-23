@@ -15,7 +15,7 @@
 #include <mutex>
 #include <vector>
 
-namespace dncdbg::ReturnValues
+namespace DNCDbg::ReturnValues
 {
 
 namespace
@@ -459,4 +459,4 @@ void ForEach(ThreadId threadId, ValueCallback callback)
     }
 }
 
-} // namespace dncdbg::ReturnValues
+} // namespace DNCDbg::ReturnValues

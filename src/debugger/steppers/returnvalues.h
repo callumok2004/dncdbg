@@ -16,7 +16,7 @@
 
 // Collects the values returned by the calls executed during a step.
 
-namespace dncdbg::ReturnValues
+namespace DNCDbg::ReturnValues
 {
 
 // Drops the collected values and arms the calls of the statement the step starts from.
@@ -38,6 +38,6 @@ using ValueCallback = FunctionRef<void(const std::string &name, const std::strin
                                         ICorDebugValue *pValue)>;
 void ForEach(ThreadId threadId, ValueCallback callback);
 
-} // namespace dncdbg::ReturnValues
+} // namespace DNCDbg::ReturnValues
 
 #endif // DEBUGGER_STEPPERS_RETURNVALUES_H

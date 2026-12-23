@@ -19,7 +19,7 @@
 #include <sstream>
 #include <utility>
 
-namespace dncdbg::HotReload
+namespace DNCDbg::HotReload
 {
 
 namespace
@@ -176,4 +176,4 @@ void Cleanup()
     GetUpdates().clear();
 }
 
-} // namespace dncdbg::HotReload
+} // namespace DNCDbg::HotReload
